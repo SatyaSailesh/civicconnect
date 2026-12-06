@@ -1,17 +1,24 @@
+const { routingDecision, offeredWorkflow, summarize, reviewReason, routingReviewClock } = require('../services/departmentWorkflow');
 const express = require("express");
 const router = express.Router();
 const Complaint = require("../models/Complaint");
 const User = require("../models/User");
 const auth = require("../middleware/authMiddleware");
 const upload = require("../middleware/uploadMiddleware");
+const { uploadComplaintImages } = require("../middleware/uploadMiddleware");
+const rateLimit = require('express-rate-limit');
 const { notifyStatusUpdate } = require("../jobs/emailService");
 
-const { PUBLIC_FIELDS, visibleTo } = require('../services/complaintAccess');
+const { PUBLIC_FIELDS, PUBLIC_CATEGORIES, SENSITIVE_CATEGORIES, visibleTo } = require('../services/complaintAccess');
 const { coordinates, distanceMeters } = require('../services/complaintLocation');
 const { routeComplaint } = require('../services/complaintRouting');
 const { publicQuery, areaQuery } = require('../services/complaintAccess');
+const { searchPlaces } = require('../services/geocoding');
+const { validateComplaintSubmission } = require('../services/complaintSubmission');
+const { classifyHyderabadPilot, isHyderabadPilotCandidate } = require('../services/hyderabadPilot');
 
-const AUTHORITY_LEVELS = ["", "Local Office", "Municipal Officer", "Legislative Assembly", "Chief Minister"];
+const placeSearchLimiter = rateLimit({ windowMs: 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
+const pilotPreviewLimiter = rateLimit({ windowMs: 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false });
 
 router.param("id", (req, res, next, id) => {
     if (!/^[a-f\d]{24}$/i.test(id)) return res.status(400).json({ message: "Invalid complaint ID" });
@@ -34,41 +41,71 @@ async function verifiedCitizen(req, res, next) {
 
 router.post("/", auth, verifiedCitizen, upload.array("images", 2), async (req, res) => {
     try {
-        const { title, description, category, location, city, district, state, pincode, lat, lng, priority, isPublic } = req.body;
-        const locationStr = location || [city, district, state].filter(Boolean).join(", ");
-
-        if (![title, description, category, locationStr].every(value => typeof value === "string" && value.trim())) {
-            return res.status(400).json({ message: "title, description, category and location are required" });
+        const submission = validateComplaintSubmission(req.body);
+        if (SENSITIVE_CATEGORIES.includes(submission.category) && req.files?.length) {
+            return res.status(400).json({ message: 'Photo attachments are disabled for Scam and Corruption reports because secure authenticated file delivery is not configured.' });
         }
-
-        // Build image URLs from uploaded files
-        const point = coordinates(lat, lng);
-        const images = (req.files || []).map(f => f.path); // Cloudinary returns full URL in f.path
+        const images = await uploadComplaintImages(req.files || []);
 
         const performedBy = req.citizen.name;
 
-        const route = routeComplaint({ category, city, state });
-        const routeHistory = route.routingSource === 'verified'
-            ? [{ action: 'Department Routed', description: `Routed to ${route.assignedDepartment} for ${route.jurisdiction} under a verified mapping.`, performedBy, timestamp: new Date() }]
-            : [{ action: 'Routing Review Required', description: 'No unique verified category and jurisdiction mapping is configured. An approved official must review this complaint.', performedBy: 'CivicConnect', timestamp: new Date() }];
+        const pilotInput = {
+            category: submission.category, subtype: submission.categoryDetails.subtype,
+            city: submission.city, state: submission.state, lat: submission.lat, lng: submission.lng,
+            pinConfirmed: submission.pinConfirmed,
+        };
+        const pilotRouting = isHyderabadPilotCandidate(pilotInput) ? classifyHyderabadPilot(pilotInput) : null;
+        const route = pilotRouting
+            ? { assignedDepartment: '', jurisdiction: '', routingStatus: 'review', routingSource: 'unmatched' }
+            : routeComplaint({ category: submission.category, city: submission.city, state: submission.state });
+        const demo = process.env.CIVICCONNECT_ISOLATED_DEMO === '1';
+        const decision = routingDecision(submission, route, demo);
+        const candidate = decision.offer;
+        const onboarded = candidate && await User.exists({ role: 'department_staff', active: true, isApproved: true,
+            memberships: { $elemMatch: { department: candidate.policy.id, capabilities: 'dispatch' } } });
+        const offer = onboarded ? candidate : null;
+        const reason = candidate && !onboarded ? 'Asset owner matched, but no approved active receiving dispatcher is onboarded.'
+            : pilotRouting && !demo ? reviewReason({ ...submission, ...route, pilotRouting })
+                : decision.reason || reviewReason({ ...submission, ...route });
+        const routeHistory = offer ? [] : [{ action: 'Routing Review Required', description: reason,
+            performedBy: 'CivicConnect', timestamp: new Date() }];
+        if (pilotRouting) routeHistory.push({
+            action: pilotRouting.status === 'eligible' ? 'Hyderabad Pilot Eligible' : 'Hyderabad Pilot Review Required',
+            description: pilotRouting.status === 'eligible'
+                ? `Confirmed streetlight location is within verified pilot coverage (${pilotRouting.coverageName}). CivicConnect has not submitted this report to the official channel.`
+                : `Hyderabad pilot eligibility requires review (${pilotRouting.reason}). No automatic department assignment or pilot escalation was made.`,
+            performedBy: 'CivicConnect', timestamp: new Date(),
+        });
         if (route.routingSource === 'demo') routeHistory.push({ action: 'Demo Routing Suggestion', description: `Demo configuration suggests ${route.assignedDepartment} for ${route.jurisdiction}; approved official review is still required.`, performedBy: 'CivicConnect', timestamp: new Date() });
         const complaint = new Complaint({
-            user: req.user.id, title, description, category,
-            location: locationStr, city, district, state, pincode,
-            lat: point.lat,
-            lng: point.lng,
-            priority: priority || "Normal",
-            isPublic: isPublic === true || isPublic === "true",
+            user: req.user.id, title: submission.title, description: submission.description, category: submission.category,
+            location: submission.location, locationNote: submission.locationNote,
+            locationNeedsReview: submission.locationNeedsReview, categoryDetails: submission.categoryDetails,
+            city: submission.city, district: submission.district, state: submission.state, pincode: submission.pincode,
+            lat: submission.lat, lng: submission.lng,
+            priority: "Normal",
+            isPublic: submission.isPublic,
             images,
+            reportedReference: submission.reportedReference,
+            routingReviewClock: offer ? undefined : routingReviewClock(demo),
+            routingReviewReason: offer ? undefined : reason,
+            demoWorkflowCase: demo,
             ...route,
+            routingStatus: offer ? 'suggested' : 'review',
+            pilotRouting,
             history: [{
-                action: "Created",
-                description: "Complaint submitted by citizen.",
+                action: "Submitted",
+                description: "Submitted to CivicConnect by citizen.",
                 performedBy,
                 timestamp: new Date()
             }, ...routeHistory]
         });
 
+        if (offer) {
+            complaint.workflow = offeredWorkflow(offer);
+            summarize(complaint);
+            complaint.history.push({ action: 'Department Offered', description: 'Internal ownership is awaiting department acceptance.', performedBy: 'CivicConnect' });
+        }
         const saved = await complaint.save();
         res.status(201).json(saved);
     } catch (err) {
@@ -79,12 +116,27 @@ router.post("/", auth, verifiedCitizen, upload.array("images", 2), async (req, r
     }
 });
 
+router.post('/pilot-preview', auth, pilotPreviewLimiter, (req, res) => {
+    const input = {
+        category: req.body.category, subtype: req.body.subtype,
+        city: req.body.city, state: req.body.state, lat: req.body.lat, lng: req.body.lng,
+        pinConfirmed: req.body.pinConfirmed === true || req.body.pinConfirmed === 'true',
+    };
+    if (!isHyderabadPilotCandidate(input)) return res.json({ pilotRouting: null });
+    res.json({ pilotRouting: classifyHyderabadPilot(input) });
+});
+
+router.get('/locations/search', auth, placeSearchLimiter, async (req, res, next) => {
+    try { res.json({ results: await searchPlaces(req.query.query) }); }
+    catch (error) { if (error.status) return res.status(error.status).json({ message: error.message }); next(error); }
+});
+
 // ── GET /my — Citizen's own complaints ───────────────────────────────────────
 router.get('/duplicates', auth, async (req, res, next) => {
     try {
         const point = coordinates(req.query.lat, req.query.lng);
-        if (point.lat === null || !['Infrastructure', 'Corruption', 'Scam', 'Public Service'].includes(req.query.category))
-            return res.status(400).json({ message: 'Choose valid coordinates and a category.' });
+        if (point.lat === null || !['Infrastructure', 'Public Service'].includes(req.query.category))
+            return res.status(400).json({ message: 'Nearby suggestions are available only for Infrastructure and Public Service reports with a confirmed map pin.' });
         const configured = Number(process.env.DUPLICATE_RADIUS_METERS || 300);
         const radiusMeters = Number.isFinite(configured) && configured > 0 && configured <= 10000 ? configured : 300;
         const candidates = await Complaint.find({ ...visibleTo(req.user), category: req.query.category,
@@ -126,7 +178,7 @@ router.get('/visible', auth, async (req, res, next) => {
 router.get('/areas', async (req, res, next) => {
     try {
         const areas = await Complaint.aggregate([
-            { $match: { isPublic: true, status: { $ne: 'Withdrawn' }, city: { $type: 'string', $ne: '' }, state: { $type: 'string', $ne: '' } } },
+            { $match: { isPublic: true, category: { $in: PUBLIC_CATEGORIES }, status: { $ne: 'Withdrawn' }, city: { $type: 'string', $ne: '' }, state: { $type: 'string', $ne: '' } } },
             { $group: { _id: { city: { $trim: { input: '$city' } }, state: { $trim: { input: '$state' } } } } },
             { $sort: { '_id.state': 1, '_id.city': 1 } }, { $limit: 250 },
         ]);
@@ -170,8 +222,8 @@ router.get("/track/:trackingId", auth, async (req, res) => {
 
         const isOwner = complaint.user.toString() === req.user.id;
         if (req.user.role !== "admin" && !isOwner) {
-            if (!complaint.isPublic || complaint.status === 'Withdrawn') return res.status(403).json({ message: "Access denied to private complaint" });
-            const summary = await Complaint.findOne({ _id: complaint._id, isPublic: true, status: { $ne: 'Withdrawn' } })
+            if (!complaint.isPublic || complaint.status === 'Withdrawn' || SENSITIVE_CATEGORIES.includes(complaint.category)) return res.status(403).json({ message: "Access denied to private complaint" });
+            const summary = await Complaint.findOne({ _id: complaint._id, isPublic: true, category: { $in: PUBLIC_CATEGORIES }, status: { $ne: 'Withdrawn' } })
                 .select(PUBLIC_FIELDS)
                 .populate({ path: "user", select: "name -_id" });
             if (!summary) return res.status(404).json({ message: "Complaint not found" });
@@ -214,7 +266,8 @@ router.put("/:id", auth, async (req, res) => {
             return res.status(400).json({ message: "Invalid status, priority or feedback" });
         }
         
-        const complaint = await Complaint.findById(req.params.id);
+        const complaint = await Complaint.findById(req.params.id).select('+workflow');
+        if (complaint?.workflow || complaint?.workflowSummary) return res.status(409).json({ message: 'Use Department Operations to manage this case.' });
         if (!complaint) return res.status(404).json({ message: "Not found" });
         if (complaint.status === 'Withdrawn') return res.status(409).json({ message: 'Withdrawn complaints cannot be updated.' });
         if (req.body.version !== undefined && req.body.version !== complaint.__v)
@@ -232,7 +285,11 @@ router.put("/:id", auth, async (req, res) => {
         // Track status change
         if (status && status !== oldStatus) {
             complaint.status = status;
+            if (['Pending', 'In Progress'].includes(status) && ['Resolved', 'Rejected'].includes(oldStatus))
+                complaint.routingReviewClock = routingReviewClock(complaint.demoWorkflowCase);
             complaint.staffActionAt = complaint.staffActionAt || new Date();
+            if (SENSITIVE_CATEGORIES.includes(complaint.category) && status !== 'Pending')
+                complaint.restrictedReviewAt = complaint.restrictedReviewAt || new Date();
             
             if (status === "Resolved") {
                 historyEvents.push({
@@ -319,99 +376,12 @@ router.post("/:id/escalate", auth, async (req, res) => {
         if (typeof reason !== "string" || !reason.trim())
             return res.status(400).json({ message: "An escalation reason is required" });
         const complaint = await Complaint.findById(req.params.id).populate("user", "name email aadhaarVerified");
+        if (complaint?.workflowSummary) return res.status(409).json({ message: 'Use Department Operations to manage this case.' });
         if (!complaint) return res.status(404).json({ message: "Not found" });
+        if (complaint.pilotRouting) return res.status(409).json({ message: "The Hyderabad pilot has no verified escalation path yet. Keep this case in review and confirm escalation with the receiving authority." });
         if (["Resolved", "Rejected", "Withdrawn"].includes(complaint.status))
             return res.status(400).json({ message: "Only open complaints can be escalated" });
-        if (complaint.escalationLevel >= 4) return res.status(400).json({ message: "Already at maximum escalation level" });
-
-        const newLevel = complaint.escalationLevel + 1;
-        const toAuthority = AUTHORITY_LEVELS[newLevel];
-        const fromAuthority = AUTHORITY_LEVELS[complaint.escalationLevel];
-        const date = new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
-
-        // Generate formal escalation letter
-        const letterText = `
-GOVERNMENT OF INDIA — CIVIC GRIEVANCE ESCALATION NOTICE
-Date: ${date}
-Complaint ID: ${complaint.complaintId || complaint._id.toString().slice(-6).toUpperCase()}
-
-TO: ${toAuthority}
-FROM: ${fromAuthority} / CivicConnect Authority Portal
-
-SUBJECT: Escalation of Civic Complaint — "${complaint.title}"
-
-Dear ${toAuthority},
-
-This is to formally escalate the following unresolved civic complaint to your office for immediate attention and appropriate action.
-
-COMPLAINT DETAILS:
-- Title: ${complaint.title}
-- Category: ${complaint.category}
-- Location: ${complaint.location}
-- Filed By: ${complaint.user?.name} (Citizen)
-- Filed On: ${new Date(complaint.createdAt).toLocaleDateString("en-IN")}
-- Current Status: ${complaint.status}
-- Previous Level: ${fromAuthority}
-
-DESCRIPTION:
-${complaint.description}
-
-REASON FOR ESCALATION:
-${reason}
-
-This complaint has not been resolved at the ${fromAuthority} level despite being filed on ${new Date(complaint.createdAt).toLocaleDateString("en-IN")}. We request your office to take immediate cognizance of this matter and ensure its resolution at the earliest.
-
-All relevant evidence and documentation are available on the CivicConnect portal.
-
-Regards,
-CivicConnect Authority Portal
-Government Grievance Redressal System
-    `.trim();
-
-        const letter = {
-            toAuthority,
-            level: newLevel,
-            reason,
-            letterText,
-            escalatedBy: req.user.id,
-            escalatedAt: new Date(),
-        };
-
-        const adminUser = await User.findById(req.user.id);
-        const performedBy = adminUser ? adminUser.name : "Admin";
-
-        const oldStatus = complaint.status;
-
-        // Update fields directly on document
-        complaint.escalationLevel = newLevel;
-        complaint.status = "In Progress";
-        complaint.staffActionAt = complaint.staffActionAt || new Date();
-        complaint.escalationLetters.push(letter);
-
-        if (!complaint.history) {
-            complaint.history = [];
-        }
-
-        // Add history events
-        complaint.history.push({
-            action: `Assigned to ${toAuthority}`,
-            description: `Escalated from ${fromAuthority} to ${toAuthority}.`,
-            performedBy,
-            timestamp: new Date()
-        });
-
-        if (oldStatus !== "In Progress") {
-            complaint.history.push({
-                action: "Status Updated",
-                description: `${oldStatus} → In Progress`,
-                performedBy,
-                timestamp: new Date()
-            });
-        }
-
-        const saved = await complaint.save();
-        const updated = await Complaint.findById(saved._id).populate("user", "name email aadhaarVerified");
-        res.json({ complaint: updated, letter });
+        return res.status(409).json({ message: 'No verified external escalation route is configured. Review the case in Department Operations.' });
     } catch (err) {
         console.error("Escalation error:", err.message);
         res.status(500).json({ message: "Server error" });
@@ -473,9 +443,12 @@ router.patch("/:id/visibility", auth, async (req, res, next) => {
         if (!complaint) return res.status(404).json({ message: "Not found" });
         if (complaint.user.toString() !== req.user.id)
             return res.status(403).json({ message: "Only the complaint owner can change sharing" });
+        if (req.body.isPublic && SENSITIVE_CATEGORIES.includes(complaint.category))
+            return res.status(400).json({ message: 'Scam and Corruption complaints must remain private.' });
         if (complaint.status === 'Withdrawn') return res.status(409).json({ message: 'Withdrawn complaints cannot change sharing.' });
-        if (complaint.isPublic !== req.body.isPublic) {
-            complaint.isPublic = req.body.isPublic;
+        const requestedVisibility = SENSITIVE_CATEGORIES.includes(complaint.category) ? false : req.body.isPublic;
+        if (complaint.isPublic !== requestedVisibility) {
+            complaint.isPublic = requestedVisibility;
             complaint.history.push({ action: "Sharing Updated", description: complaint.isPublic ? "Citizen shared this complaint on the public feed." : "Citizen made this complaint private.", performedBy: "Citizen" });
             await complaint.save();
         }
@@ -485,23 +458,54 @@ router.patch("/:id/visibility", auth, async (req, res, next) => {
 
 router.patch('/:id/citizen-edit', auth, async (req, res, next) => {
     try {
-        const complaint = await Complaint.findById(req.params.id);
+        const complaint = await Complaint.findById(req.params.id).select('+workflow');
         if (!complaint) return res.status(404).json({ message: 'Not found' });
         if (req.user.role !== 'citizen' || complaint.user.toString() !== req.user.id) return res.status(403).json({ message: 'Only the complaint owner can edit this complaint.' });
+        if (complaint?.workflow || complaint?.workflowSummary) return res.status(409).json({ message: 'Use Department Operations to manage this case.' });
         if (complaint.status !== 'Pending' || complaint.assignedTo || complaint.staffActionAt || complaint.chatEnabled || complaint.escalationLevel > 1 || complaint.withdrawnAt)
             return res.status(409).json({ message: 'Staff have started work. Send a correction request instead.' });
         if (req.body.version !== complaint.__v) return res.status(409).json({ message: 'This complaint changed while you were editing it. Refresh and retry.' });
-        const fields = ['title', 'description', 'category', 'location', 'city', 'district', 'state', 'pincode'];
+        if (req.body.category !== undefined && req.body.category !== complaint.category)
+            return res.status(400).json({ message: 'Changing the complaint category requires its category-specific details. Use a correction request instead.' });
+        const fields = ['title', 'description', 'category', 'location', 'locationNote', 'city', 'district', 'state', 'pincode'];
         for (const field of fields) if (req.body[field] !== undefined && typeof req.body[field] !== 'string') return res.status(400).json({ message: `Invalid ${field}` });
         const changes = {};
         for (const field of fields) if (typeof req.body[field] === 'string' && req.body[field].trim() && req.body[field].trim() !== (complaint[field] || '')) changes[field] = req.body[field].trim();
+        const addressChanged = ['location', 'city', 'district', 'state', 'pincode'].some(field => changes[field] !== undefined);
         if (req.body.lat !== undefined || req.body.lng !== undefined) {
             const point = coordinates(req.body.lat, req.body.lng);
+            const pinChanged = point.lat !== complaint.lat || point.lng !== complaint.lng;
+            if (point.lat !== null && pinChanged && req.body.pinConfirmed !== true && req.body.pinConfirmed !== 'true')
+                return res.status(400).json({ message: 'Confirm the new map pin before saving the location.' });
             changes.lat = point.lat; changes.lng = point.lng;
+            if (pinChanged || addressChanged) changes.locationNeedsReview = point.lat === null;
+        } else if (addressChanged) {
+            changes.lat = null; changes.lng = null; changes.locationNeedsReview = true;
         }
-        if (!Object.keys(changes).length) return res.status(400).json({ message: 'Make at least one valid change.' });
+        const nextLocation = { ...complaint.toObject(), ...changes };
+        const nextPilotInput = {
+            category: complaint.category,
+            subtype: complaint.categoryDetails?.subtype,
+            city: nextLocation.city,
+            state: nextLocation.state,
+            lat: nextLocation.lat,
+            lng: nextLocation.lng,
+            pinConfirmed: nextLocation.locationNeedsReview !== true && nextLocation.lat != null && nextLocation.lng != null,
+        };
+        const nextPilotRouting = isHyderabadPilotCandidate(nextPilotInput) ? classifyHyderabadPilot(nextPilotInput) : null;
+        const pilotChanged = JSON.stringify(complaint.pilotRouting || null) !== JSON.stringify(nextPilotRouting);
+        if (SENSITIVE_CATEGORIES.includes(complaint.category) && complaint.isPublic) changes.isPublic = false;
+        if (!Object.keys(changes).length && !pilotChanged) return res.status(400).json({ message: 'Make at least one valid change.' });
+        if (addressChanged || changes.lat !== undefined || pilotChanged) {
+            const route = nextPilotRouting ? { assignedDepartment: '', jurisdiction: '', routingStatus: 'review', routingSource: 'unmatched' }
+                : routeComplaint(nextLocation);
+            Object.assign(complaint, route);
+            complaint.routingStatus = 'review';
+            complaint.routingReviewReason = undefined;
+        }
         Object.assign(complaint, changes);
-        complaint.history.push({ action: 'Citizen Correction', description: `Citizen updated: ${Object.keys(changes).join(', ')}.`, performedBy: 'Citizen' });
+        if (pilotChanged) complaint.pilotRouting = nextPilotRouting;
+        complaint.history.push({ action: 'Citizen Correction', description: `Citizen updated: ${Object.keys(changes).join(', ')}.${pilotChanged ? ` Hyderabad pilot recommendation ${nextPilotRouting ? 'was recalculated for the new location' : 'was cleared because the location is outside pilot coverage'}.` : ''}`, performedBy: 'Citizen' });
         await complaint.save();
         res.json(complaint);
     } catch (error) { if (error.name === 'VersionError') return res.status(409).json({ message: 'This complaint changed while you were editing it. Refresh and retry.' }); next(error); }
@@ -539,7 +543,8 @@ router.post('/:id/withdraw', auth, async (req, res, next) => {
 router.patch('/:id/assignment', auth, async (req, res, next) => {
     try {
         if (req.user.role !== 'admin') return res.status(403).json({ message: 'Admins only' });
-        const complaint = await Complaint.findById(req.params.id);
+        const complaint = await Complaint.findById(req.params.id).select('+workflow');
+        if (complaint?.workflow || complaint?.workflowSummary) return res.status(409).json({ message: 'Use Department Operations to manage this case.' });
         if (!complaint) return res.status(404).json({ message: 'Not found' });
         if (complaint.status === 'Withdrawn') return res.status(409).json({ message: 'Withdrawn complaints cannot be assigned.' });
         if (req.body.version !== complaint.__v) return res.status(409).json({ message: 'This complaint changed. Refresh and retry.' });
@@ -548,6 +553,7 @@ router.patch('/:id/assignment', auth, async (req, res, next) => {
         const next = `${req.body.department.trim()} (${req.body.jurisdiction.trim()})`;
         complaint.assignedDepartment = req.body.department.trim(); complaint.jurisdiction = req.body.jurisdiction.trim();
         complaint.routingStatus = 'assigned'; complaint.routingSource = 'official'; complaint.assignedTo = req.user.id; complaint.staffActionAt = complaint.staffActionAt || new Date();
+        if (SENSITIVE_CATEGORIES.includes(complaint.category)) complaint.restrictedReviewAt = complaint.restrictedReviewAt || new Date();
         complaint.history.push({ action: previous === 'Review Queue' ? 'Department Assigned' : 'Department Reassigned', description: `${previous} → ${next}${typeof req.body.reason === 'string' && req.body.reason.trim() ? `: ${req.body.reason.trim().slice(0, 300)}` : ''}`, performedBy: 'Official' });
         await complaint.save();
         res.json(complaint);
@@ -566,6 +572,7 @@ router.patch('/:id/corrections/:correctionId', auth, async (req, res, next) => {
         if (!correction || correction.status !== 'pending') return res.status(404).json({ message: 'Pending correction not found.' });
         correction.status = req.body.status; correction.response = typeof req.body.response === 'string' ? req.body.response.trim().slice(0, 1000) : ''; correction.reviewedAt = new Date(); correction.reviewedBy = req.user.id;
         complaint.staffActionAt = complaint.staffActionAt || new Date();
+        if (SENSITIVE_CATEGORIES.includes(complaint.category)) complaint.restrictedReviewAt = complaint.restrictedReviewAt || new Date();
         complaint.history.push({ action: `Correction ${req.body.status}`, description: correction.response || `Official ${req.body.status} the citizen correction request.`, performedBy: 'Official' });
         await complaint.save();
         res.json(complaint);

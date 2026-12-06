@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/auth';
 import DashboardLayout from '../layouts/DashboardLayout';
 import NewComplaintModal from '../components/NewComplaintModal';
+import DepartmentOutcome from '../components/DepartmentOutcome';
 import ComplaintCard from '../components/ComplaintCard';
 import EscalationTimeline from '../components/EscalationTimeline';
 import InteractiveMap from '../components/InteractiveMap';
@@ -272,7 +273,7 @@ export default function CitizenDashboard() {
 
                 <div className="space-y-8">
                     {error && <div role="alert" className="p-4 text-red-300">{error} <button onClick={() => fetchDashboardData(true)} className="underline">Retry</button></div>}
-                    {filed && <div role="status" className="p-4 rounded-xl bg-emerald-500/10 text-emerald-200">Complaint submitted. Tracking ID: <TrackingId value={filed.complaintId} />. Search this ID above. {!filed.lat && filed.lat !== 0 && 'Saved with your written address; no map pin is available.'}</div>}
+                    {filed && <div role="status" className="p-4 rounded-xl bg-emerald-500/10 text-emerald-200">Submitted to CivicConnect. Tracking ID: <TrackingId value={filed.complaintId} />. Search this ID above. {!filed.lat && filed.lat !== 0 && filed.locationNeedsReview && ' Your written location was sent for review.'} {!filed.lat && filed.lat !== 0 && !filed.locationNeedsReview && ' No map pin was supplied.'}</div>}
 
                     {/* ── Header ── */}
                     <Motion.div initial={{ opacity: 0, y: -16 }} animate={{ opacity: 1, y: 0 }}
@@ -507,6 +508,7 @@ export default function CitizenDashboard() {
                                             animate={{ opacity: 1, y: 0 }}
                                             transition={{ delay: i * 0.06, duration: 0.4 }}>
                                             <ComplaintCard complaint={complaint} onUpdate={fetchDashboardData} />
+                                            <DepartmentOutcome complaint={complaint} onUpdate={fetchDashboardData} />
                                         </Motion.div>
                                     ))}
                                 </Motion.div>

@@ -26,7 +26,10 @@ const ComplaintSchema = new mongoose.Schema({
     title: { type: String, required: true },
     description: { type: String, required: true },
     category: { type: String, enum: ["Infrastructure", "Corruption", "Scam", "Public Service"], required: true },
-    location: { type: String, required: true },
+    location: { type: String, default: '' },
+    locationNote: { type: String, default: '' },
+    locationNeedsReview: { type: Boolean, default: false },
+    categoryDetails: { type: mongoose.Schema.Types.Mixed, default: {} },
     city: { type: String, default: "" },
     district: { type: String, default: "" },
     state: { type: String, default: "" },
@@ -47,8 +50,18 @@ const ComplaintSchema = new mongoose.Schema({
     jurisdiction: { type: String, default: '' },
     routingStatus: { type: String, enum: ['review', 'suggested', 'routed', 'assigned'], default: 'review' },
     routingSource: { type: String, enum: ['unmatched', 'demo', 'verified', 'official'], default: 'unmatched' },
+    pilotRouting: { type: mongoose.Schema.Types.Mixed, default: null },
+    demoWorkflowCase: { type: Boolean, default: false },
+    workflow: { type: mongoose.Schema.Types.Mixed, select: false },
+    routingReviewClock: { type: mongoose.Schema.Types.Mixed, select: false },
+    routingReviewEvents: { type: Array, default: undefined, select: false },
+    routingReviewReason: String,
+    reportedReference: { type: String, maxlength: 160, select: false },
+    workflowSummary: { type: mongoose.Schema.Types.Mixed },
+    workEvidence: { type: Buffer, select: false },
     assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     staffActionAt: { type: Date, default: null },
+    restrictedReviewAt: { type: Date, default: null },
     withdrawnAt: { type: Date, default: null },
     withdrawnBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     correctionRequests: [{ message: { type: String, required: true, maxlength: 1000 }, status: { type: String, enum: ['pending', 'accepted', 'declined'], default: 'pending' }, response: { type: String, default: '' }, requestedAt: { type: Date, default: Date.now }, reviewedAt: Date, reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' } }],
@@ -64,6 +77,18 @@ const ComplaintSchema = new mongoose.Schema({
     ],
 }, { timestamps: true });
 ComplaintSchema.set('optimisticConcurrency', true);
+ComplaintSchema.set('toJSON', { transform(_document, result) {
+    delete result.routingReviewClock;
+    delete result.routingReviewEvents;
+    if (result.workflowSummary) result.workflowSummary.officialReceiptVerified = false;
+    delete result.workflow;
+    delete result.workEvidence;
+    if (['Scam', 'Corruption'].includes(result.category) && result.images?.length) {
+        result.images = [];
+        result.evidenceNeedsRemediation = true;
+    }
+    return result;
+} });
 
 // Auto-generate human-readable complaintId before save
 ComplaintSchema.pre("save", async function (next) {

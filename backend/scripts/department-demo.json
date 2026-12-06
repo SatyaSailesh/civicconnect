@@ -1,0 +1,6 @@
+﻿[
+  {"id":"demo-electrical","assetPoint":[78.41,17.43],"assetReference":"DEMO-POLE-41","subtype":"Streetlight","city":"Hyderabad","state":"Telangana","label":"Telangana Demo Electrical","version":"telangana-demo-v1","demo":true,"categories":["Infrastructure"],"deadlines":{"departmentAcceptance":30,"staffAcceptance":30,"approval":30,"resolution":120},"escalationRecipient":"review"},
+  {"id":"demo-works","label":"Telangana Demo Works","version":"telangana-demo-v1","demo":true,"categories":["Infrastructure"],"deadlines":{"departmentAcceptance":30,"staffAcceptance":30,"approval":30,"resolution":120},"escalationRecipient":"dispatch"},
+  {"id":"demo-services","label":"Telangana Demo Services","version":"telangana-demo-v1","demo":true,"categories":["Public Service"],"deadlines":{"staffAcceptance":30,"approval":30,"resolution":120},"escalationRecipient":"review"},
+  {"id":"demo-restricted","label":"Telangana Demo Restricted Review","version":"telangana-demo-v1","demo":true,"categories":["Scam","Corruption"],"deadlines":{"staffAcceptance":30,"approval":30},"escalationRecipient":"review"}
+]

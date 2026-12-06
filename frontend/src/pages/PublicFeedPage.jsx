@@ -30,7 +30,6 @@ const CAT_CFG = {
     Scam: { icon: '🚨', color: '#ef4444' },
     'Public Service': { icon: '🏛️', color: '#10b981' },
 };
-const LEVELS = ['', 'Local Office', 'Municipal Officer', 'Legislative Assembly', 'Chief Minister'];
 
 function timeAgo(d) {
     if (!d) return '—';
@@ -106,7 +105,7 @@ function FeedCard({ c, index, initiallyExpanded = false }) {
                         {c.escalationLevel > 1 && (
                             <span className="text-[10px] font-semibold px-2 py-1 rounded-full flex items-center gap-1"
                                 style={{ background: 'rgba(239,68,68,0.08)', color: '#ef4444', fontFamily: "'DM Sans',sans-serif" }}>
-                                🔺 Level {c.escalationLevel} — {LEVELS[c.escalationLevel]}
+                                Historical internal level {c.escalationLevel}
                             </span>
                         )}
                     </div>
@@ -150,39 +149,6 @@ function FeedCard({ c, index, initiallyExpanded = false }) {
                                             <p className="text-sm text-white/70 leading-relaxed" style={{ fontFamily: "'DM Sans',sans-serif" }}>
                                                 {c.adminFeedback}
                                             </p>
-                                        </div>
-                                    )}
-
-                                    {/* Escalation timeline */}
-                                    {c.escalationLevel > 1 && (
-                                        <div>
-                                            <p className="text-[10px] text-white/25 uppercase tracking-widest mb-3"
-                                                style={{ fontFamily: "'DM Sans',sans-serif" }}>Escalation Path</p>
-                                            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                                                {LEVELS.slice(1).map((lvl, i) => {
-                                                    const active = i + 1 === c.escalationLevel;
-                                                    const passed = i + 1 < c.escalationLevel;
-                                                    return (
-                                                        <div key={lvl} className="flex items-center gap-2 flex-shrink-0">
-                                                            <div className="flex flex-col items-center gap-1">
-                                                                <div className="w-7 h-7 rounded-xl flex items-center justify-center text-xs"
-                                                                    style={{
-                                                                        background: passed || active ? `rgba(16,185,129,0.15)` : 'rgba(255,255,255,0.04)',
-                                                                        border: `1px solid ${passed || active ? 'rgba(16,185,129,0.3)' : 'rgba(255,255,255,0.06)'}`,
-                                                                        color: active ? '#10b981' : passed ? '#10b981' : 'rgba(255,255,255,0.2)',
-                                                                    }}>
-                                                                    {passed ? '✓' : active ? '●' : '○'}
-                                                                </div>
-                                                                <p className="text-[9px] text-white/30 text-center w-16 leading-tight"
-                                                                    style={{ color: active ? '#10b981' : 'rgba(255,255,255,0.25)', fontFamily: "'DM Sans',sans-serif" }}>
-                                                                    {lvl}
-                                                                </p>
-                                                            </div>
-                                                            {i < 3 && <div className="w-6 h-px" style={{ background: 'rgba(255,255,255,0.08)' }} />}
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
                                         </div>
                                     )}
 

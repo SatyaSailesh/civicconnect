@@ -1,4 +1,4 @@
-require("dotenv").config();
+if (process.env.CIVICCONNECT_ISOLATED_DEMO !== "1") require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const mongoose = require("mongoose");
@@ -6,22 +6,24 @@ const connectDB = require("./config/db");
 const { startEscalationJob } = require("./jobs/EscalationJob");
 
 const app = express();
+const production = process.env.NODE_ENV === "production";
+const frontendURL = process.env.FRONTEND_URL?.trim();
+const frontendOrigin = URL.canParse(frontendURL) ? new URL(frontendURL) : null;
 
 if (process.env.TRUST_PROXY !== undefined) {
   const proxySetting = process.env.TRUST_PROXY.trim().toLowerCase();
   const trustProxy = proxySetting === "true" ? true : proxySetting === "false" ? false
     : Number.isFinite(Number(proxySetting)) ? Number(proxySetting) : proxySetting;
   app.set("trust proxy", trustProxy);
-} else if (process.env.NODE_ENV === "production") {
+} else if (production) {
   // Render terminates TLS and forwards the original client IP through one proxy.
   app.set("trust proxy", 1);
 }
 
 app.use(cors({
   origin: [
-    'http://localhost:5173',
-    'http://localhost:3000',
-    process.env.FRONTEND_URL?.replace(/\/$/, '')
+    ...(!production ? ['http://localhost:5173', 'http://localhost:3000'] : []),
+    ['http:', 'https:'].includes(frontendOrigin?.protocol) ? frontendOrigin.origin : undefined,
   ].filter(Boolean),
   credentials: true,
 }));
@@ -33,6 +35,7 @@ app.get("/api/capabilities", (req, res) => res.json({
 }));
 
 app.use("/api/auth", require("./routes/authRoutes"));
+app.use("/api/department-work", require("./routes/departmentWorkRoutes"));
 app.use("/api/complaints", require("./routes/complaintRoutes"));
 app.use("/api/dashboard", require("./routes/dashboardRoutes"));
 app.use("/api/testimonials", require("./routes/testimonialRoutes"));
@@ -60,6 +63,10 @@ async function start() {
   for (const name of ["MONGO_URI", "JWT_SECRET"]) {
     if (!process.env[name]?.trim()) throw new Error(`Missing required environment variable: ${name}`);
   }
+  if (production && (!frontendOrigin || !/^https:\/\//i.test(frontendURL) || frontendOrigin.pathname !== "/" ||
+      frontendOrigin.username || frontendOrigin.password || frontendOrigin.search || frontendOrigin.hash)) {
+    throw new Error("Set FRONTEND_URL to the frontend HTTPS origin before starting CivicConnect in production.");
+  }
 
   await connectDB();
   await Promise.all([
@@ -67,7 +74,8 @@ async function start() {
     require("./models/Complaint").init(),
   ]);
   const port = Number(process.env.PORT ?? 5000);
-  const server = app.listen(port, () => {
+  const host = process.env.CIVICCONNECT_ISOLATED_DEMO === "1" ? "127.0.0.1" : undefined;
+  const server = app.listen({ port, host }, () => {
     console.log(`🚀 Server on port ${server.address().port}`);
     startEscalationJob();
   });

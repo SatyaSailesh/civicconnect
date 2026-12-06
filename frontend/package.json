@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test": "node --test test/csv.test.js",
+    "test": "node --test test/csv.test.js test/department-queue.test.js test/api-config.test.js",
     "preview": "vite preview",
     "test:e2e": "playwright test",
     "demo": "vite --mode demo --host localhost --port 5174 --strictPort"

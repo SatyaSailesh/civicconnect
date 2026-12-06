@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion as Motion, AnimatePresence } from 'framer-motion';
 import api from '../services/api';
 import { useAuth } from '../context/auth';
-import LocationPicker from './LocationPicker';
+import ComplaintLocationFields from './ComplaintLocationFields';
 import DuplicateSuggestions from './DuplicateSuggestions';
 
 const CATEGORIES = ['Infrastructure', 'Corruption', 'Scam', 'Public Service'];
@@ -13,12 +13,29 @@ const CATEGORY_ICONS = {
     'Public Service': '🏛️',
 };
 
+const emptyLocation = {
+    exactAddress: '', locationNote: '', locationNeedsReview: false, pinConfirmed: false,
+    street: '', city: '', district: '', state: '', pincode: '', lat: null, lng: null,
+};
+
+function fillBlankAddress(previous, address) {
+    return {
+        exactAddress: previous.exactAddress || address.fullAddress || address.displayName || '',
+        street: previous.street || address.street || '',
+        city: previous.city || address.city || '',
+        district: previous.district || address.district || '',
+        state: previous.state || address.state || '',
+        pincode: previous.pincode || address.pincode || '',
+    };
+}
+
 // ─── Reverse geocode using OpenStreetMap Nominatim (free, no API key) ─────────
 async function reverseGeocode(lat, lng) {
     const res = await fetch(
         `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&addressdetails=1`,
-        { headers: { 'Accept-Language': 'en' } }
+        { headers: { 'Accept-Language': 'en' }, signal: AbortSignal.timeout(6000) }
     );
+    if (!res.ok) throw new Error('Reverse lookup failed');
     const data = await res.json();
     const a = data.address || {};
     return {
@@ -30,29 +47,34 @@ async function reverseGeocode(lat, lng) {
         pincode: a.postcode || '',
     };
 }
-
 export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
     const [form, setForm] = useState({
         title: '',
         description: '',
         category: 'Infrastructure',
-        exactAddress: '',
-        street: '',
-        city: '',
-        district: '',
-        state: '',
-        pincode: '',
-        lat: null,
-        lng: null,
+        ...emptyLocation,
         isPublic: false,
+        infrastructureSubtype: '', assetReference: '',
+        serviceName: '',
+        serviceChannel: 'online',
+        applicationReference: '', serviceOffice: '', applicationDate: '', reportedReference: '',
+        scamChannel: 'online',
+        approximateDate: '',
+        departmentOrService: '',
     });
     const [images, setImages] = useState([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [focusedField, setFocusedField] = useState(null);
-    const [locState, setLocState] = useState('idle'); // idle | detecting | detected | manual | error
+    const [detecting, setDetecting] = useState(false);
     const [locError, setLocError] = useState('');
     const [pinPickerOpen, setPinPickerOpen] = useState(false);
+    const [locationQuery, setLocationQuery] = useState('');
+    const [places, setPlaces] = useState([]);
+    const [searchingPlaces, setSearchingPlaces] = useState(false);
+    const [coordinateDraft, setCoordinateDraft] = useState(null);
+    const locationRequest = useRef(0);
+    const submitting = useRef(false);
     const [duplicates, setDuplicates] = useState(null);
     const [duplicateKey, setDuplicateKey] = useState('');
     const [continuedKey, setContinuedKey] = useState('');
@@ -60,13 +82,37 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
     const [duplicateError, setDuplicateError] = useState(false);
     const { user } = useAuth();
     const [capabilities, setCapabilities] = useState(null);
+    const [pilotPreview, setPilotPreview] = useState(null);
+    const isHyderabadSelected = form.city.trim().toLowerCase() === 'hyderabad';
+    const pilotPreviewKey = JSON.stringify([form.category, form.infrastructureSubtype, form.city, form.state, form.lat, form.lng, form.pinConfirmed]);
+    const currentPilotPreview = pilotPreview?.key === pilotPreviewKey ? pilotPreview.value : null;
+    const currentDuplicateKey = form.pinConfirmed ? JSON.stringify([form.category, form.lat, form.lng]) : '';
     useEffect(() => {
         if (isOpen) api.get('/capabilities').then(({ data }) => setCapabilities(data)).catch(() => setCapabilities(null));
     }, [isOpen]);
     useEffect(() => {
+        if (!isOpen || !isHyderabadSelected || form.category !== 'Infrastructure' || form.infrastructureSubtype !== 'Streetlight') {
+            return undefined;
+        }
         let active = true;
         const timer = setTimeout(async () => {
-            if (!isOpen || form.lat == null || form.lng == null) { setDuplicates(null); setDuplicateKey(''); return; }
+            try {
+                const { data } = await api.post('/complaints/pilot-preview', {
+                    category: form.category, subtype: form.infrastructureSubtype,
+                    city: form.city, state: form.state, lat: form.lat, lng: form.lng,
+                    pinConfirmed: form.pinConfirmed,
+                });
+                if (active) setPilotPreview({ key: pilotPreviewKey, value: data.pilotRouting || { status: 'review', reason: 'not_in_pilot_coverage' } });
+            } catch {
+                if (active) setPilotPreview({ key: pilotPreviewKey, value: { status: 'review', reason: 'preview_unavailable' } });
+            }
+        }, 250);
+        return () => { active = false; clearTimeout(timer); };
+    }, [isOpen, isHyderabadSelected, form.category, form.infrastructureSubtype, form.city, form.state, form.lat, form.lng, form.pinConfirmed, pilotPreviewKey]);
+    useEffect(() => {
+        let active = true;
+        const timer = setTimeout(async () => {
+            if (!isOpen || !form.pinConfirmed || form.lat == null || form.lng == null || ['Scam', 'Corruption'].includes(form.category)) { setDuplicates(null); setDuplicateKey(''); setCheckingDuplicates(false); setDuplicateError(false); return; }
             setCheckingDuplicates(true); setDuplicateError(false);
             try {
                 const { data } = await api.get('/complaints/duplicates', { params: { category: form.category, lat: form.lat, lng: form.lng } });
@@ -75,7 +121,7 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
             finally { if (active) setCheckingDuplicates(false); }
         }, 350);
         return () => { active = false; clearTimeout(timer); };
-    }, [isOpen, form.lat, form.lng, form.category]);
+    }, [isOpen, form.lat, form.lng, form.pinConfirmed, form.category]);
 
     if (!isOpen) return null;
 
@@ -100,52 +146,127 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
     }
 
     // ── Auto-detect location ──
+    const locationText = [form.exactAddress || form.street, form.city, form.district, form.state, form.pincode]
+        .map(value => value.trim()).filter(Boolean).join(', ').slice(0, 1000);
+
+    const cancelLocationLookup = () => {
+        locationRequest.current += 1;
+        setSearchingPlaces(false);
+        setDetecting(false);
+        setPlaces([]);
+        setLocError('');
+    };
+
+    const resetLocationControls = () => {
+        cancelLocationLookup();
+        setCoordinateDraft(null);
+        setLocationQuery('');
+        setPinPickerOpen(false);
+    };
+
+    const close = () => {
+        if (submitting.current) return;
+        cancelLocationLookup();
+        onClose();
+    };
+
+    const updateLocationQuery = value => {
+        cancelLocationLookup();
+        setLocationQuery(value);
+    };
+
+    const searchLocations = async () => {
+        const query = locationQuery.trim();
+        if (searchingPlaces) return;
+        if (query.length < 3) { setLocError('Enter at least 3 characters to search.'); return; }
+        cancelLocationLookup();
+        const request = locationRequest.current;
+        setSearchingPlaces(true);
+        try {
+            const { data } = await api.get('/complaints/locations/search', { params: { query } });
+            if (request !== locationRequest.current) return;
+            setPlaces(data.results || []);
+            if (!data.results?.length) setLocError('No matching places found. Choose a pin on the map or enter a written location for review.');
+        } catch {
+            if (request === locationRequest.current) setLocError('Place search is temporarily unavailable. Choose a pin on the map or enter a written location for review.');
+        } finally {
+            if (request === locationRequest.current) setSearchingPlaces(false);
+        }
+    };
+
+    const setPin = (point, address = {}) => {
+        cancelLocationLookup();
+        setCoordinateDraft(null);
+        setForm(previous => ({ ...previous, ...fillBlankAddress(previous, address), ...point, pinConfirmed: false, locationNeedsReview: false }));
+        setPinPickerOpen(true);
+        setContinuedKey('');
+    };
+
+    const updateWrittenLocation = (field, value) => {
+        cancelLocationLookup();
+        setContinuedKey('');
+        if (field === 'city') setCoordinateDraft(null);
+        setForm(previous => ({ ...previous, [field]: value, ...(field === 'city' && { lat: null, lng: null }), pinConfirmed: false, locationNeedsReview: false }));
+    };
+
+    const editCoordinates = draft => {
+        cancelLocationLookup();
+        setContinuedKey('');
+        setCoordinateDraft(draft);
+        setForm(previous => ({ ...previous, pinConfirmed: false }));
+    };
+
+    const confirmPin = () => {
+        cancelLocationLookup();
+        setForm(previous => ({ ...previous, pinConfirmed: true, locationNeedsReview: false }));
+    };
+
+    const clearPin = (review = false) => {
+        cancelLocationLookup();
+        setCoordinateDraft(null);
+        setContinuedKey('');
+        setForm(previous => ({ ...previous, lat: null, lng: null, pinConfirmed: false, locationNeedsReview: review }));
+    };
+
     const detectLocation = () => {
+        cancelLocationLookup();
         if (!navigator.geolocation) {
-            setLocError('Geolocation is not supported by your browser.');
-            setLocState('error');
+            setLocError('Your browser does not support device location. Choose a pin or use your written location.');
             return;
         }
-        setLocState('detecting');
-        setLocError('');
+        const request = locationRequest.current;
+        setDetecting(true);
         navigator.geolocation.getCurrentPosition(
             async (pos) => {
-                try {
-                    const { latitude: lat, longitude: lng } = pos.coords;
-                    const geo = await reverseGeocode(lat, lng);
-                    setForm(f => ({
-                        ...f,
-                        exactAddress: geo.fullAddress,
-                        street: geo.street,
-                        city: geo.city,
-                        district: geo.district,
-                        state: geo.state,
-                        pincode: geo.pincode,
-                        lat, lng,
-                    }));
-                    setLocState('detected');
-                } catch {
-                    setLocError('Could not fetch address. Please enter manually.');
-                    setLocState('error');
-                }
+                if (request !== locationRequest.current) return;
+                const { latitude: lat, longitude: lng } = pos.coords;
+                const geo = await reverseGeocode(lat, lng).catch(() => null);
+                if (request !== locationRequest.current) return;
+                setPin({ lat, lng }, geo || {});
+                if (!geo) setLocError('GPS pin found, but address lookup is unavailable. Check your written location and confirm the pin when ready.');
             },
             (err) => {
-                const msgs = {
-                    1: 'Location permission denied. Please allow location access or enter manually.',
-                    2: 'Location unavailable. Please enter manually.',
-                    3: 'Location request timed out. Please try again.',
-                };
-                setLocError(msgs[err.code] || 'Could not get location.');
-                setLocState('error');
+                if (request !== locationRequest.current) return;
+                setDetecting(false);
+                setLocError(err.code === 1
+                    ? 'Location permission denied. Choose a pin or use your written location.'
+                    : 'Device location is unavailable. Choose a pin or use your written location.');
             },
             { timeout: 10000, enableHighAccuracy: true }
         );
     };
 
-    const clearLocation = () => {
-        setForm(f => ({ ...f, exactAddress: '', street: '', city: '', district: '', state: '', pincode: '', lat: null, lng: null }));
-        setLocState('idle');
-        setLocError('');
+    const changeCategory = category => {
+        if (category === form.category) return;
+        setForm(previous => ({ ...previous, category, ...emptyLocation, isPublic: ['Scam', 'Corruption'].includes(category) ? false : previous.isPublic, infrastructureSubtype: '', assetReference: '', serviceName: '', serviceChannel: 'online', applicationReference: '', serviceOffice: '', applicationDate: '', reportedReference: '', scamChannel: 'online', approximateDate: '', departmentOrService: '' }));
+        resetLocationControls();
+        setDuplicates(null); setDuplicateKey(''); setContinuedKey('');
+        if (['Scam', 'Corruption'].includes(category)) setImages(previous => { previous.forEach(image => URL.revokeObjectURL(image.preview)); return []; });
+    };
+
+    const changeLocationChannel = (field, value) => {
+        setForm(previous => ({ ...previous, ...emptyLocation, [field]: value }));
+        resetLocationControls();
     };
 
     // ── Image upload ──
@@ -161,60 +282,81 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
     // ── Submit ──
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (submitting.current) return;
         setError('');
         if (!form.title.trim() || !form.description.trim()) {
             setError('Title and description are required.');
             return;
         }
-        if (!form.street.trim() && !form.exactAddress.trim()) {
-            setError('Please add a location — use auto-detect or enter manually.');
-            return;
-        }
+        if (form.category === 'Infrastructure' && !form.infrastructureSubtype) { setError('Choose an infrastructure issue subtype.'); return; }
+        if (form.category === 'Public Service' && !form.serviceName.trim()) { setError('Enter the public service name.'); return; }
+        if (form.category === 'Infrastructure' && !locationText.trim()) { setError('Search for a place or enter a landmark and locality.'); return; }
+        const needsLocationReviewChoice = form.category === 'Infrastructure'
+            || (form.category === 'Scam' && form.scamChannel === 'in_person' && locationText);
+        if (needsLocationReviewChoice && !form.pinConfirmed && !form.locationNeedsReview) { setError('Confirm the map pin or choose to submit the written location for review.'); return; }
+        if (form.lat != null && !form.pinConfirmed) { setError('Confirm the map pin or remove it before submitting.'); return; }
+        if (form.category === 'Corruption' && form.pinConfirmed && !locationText) { setError('Add a written office or landmark when submitting a map pin.'); return; }
+        submitting.current = true;
+        cancelLocationLookup();
         setLoading(true);
         try {
-            const locationStr = [form.exactAddress || form.street, form.city, form.district, form.state, form.pincode]
-                .filter(Boolean).join(', ');
-
-            let lat = form.lat == null || form.lat === '' ? NaN : Number(form.lat);
-            let lng = form.lng == null || form.lng === '' ? NaN : Number(form.lng);
-            if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-                // A written address remains usable when the optional map service is offline.
-                const geocoded = await geocodeAddress(locationStr).catch(() => null);
-                if (geocoded) ({ lat, lng } = geocoded);
-            }
-
-            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            const hasConfirmedPin = form.pinConfirmed && Number.isFinite(form.lat) && Number.isFinite(form.lng);
+            const lat = hasConfirmedPin ? Number(form.lat) : null;
+            const lng = hasConfirmedPin ? Number(form.lng) : null;
+            if (hasConfirmedPin && !['Scam', 'Corruption'].includes(form.category)) {
                 const key = JSON.stringify([form.category, lat, lng]);
                 const matches = duplicateKey === key ? duplicates : await api.get('/complaints/duplicates', { params: { category: form.category, lat, lng } }).then(response => response.data).catch(() => null);
                 if (matches?.matches.length && continuedKey !== key) {
-                    setForm(previous => ({ ...previous, lat, lng })); setDuplicates(matches); setDuplicateKey(key);
+                    setDuplicates(matches); setDuplicateKey(key);
                     setError('Review possible matches below, or choose Continue with a new report.');
                     return;
                 }
             }
             // Send as FormData so multer can handle image files on the backend
             const formData = new FormData();
+            formData.append('reportedReference', form.reportedReference);
             formData.append('title', form.title.trim());
             formData.append('description', form.description.trim());
             formData.append('category', form.category);
-            formData.append('location', locationStr || 'Not specified');
+            if (locationText) formData.append('location', locationText);
+            formData.append('locationNote', form.locationNote || '');
+            formData.append('locationNeedsReview', String(!hasConfirmedPin && form.locationNeedsReview));
+            formData.append('pinConfirmed', String(hasConfirmedPin));
             formData.append('city', form.city || '');
             formData.append('district', form.district || '');
             formData.append('state', form.state || '');
             formData.append('pincode', form.pincode || '');
-            formData.append('isPublic', String(form.isPublic));
-            if (Number.isFinite(lat)) formData.append('lat', String(lat));
-            if (Number.isFinite(lng)) formData.append('lng', String(lng));
+            formData.append('isPublic', String(!['Scam', 'Corruption'].includes(form.category) && form.isPublic));
+            if (form.category === 'Infrastructure') {
+                formData.append('infrastructureSubtype', form.infrastructureSubtype);
+                formData.append('assetReference', form.assetReference);
+            }
+            if (form.category === 'Public Service') {
+                formData.append('serviceOffice', form.serviceOffice);
+                formData.append('applicationDate', form.applicationDate);
+                formData.append('serviceName', form.serviceName);
+                formData.append('serviceChannel', form.serviceChannel);
+                formData.append('applicationReference', form.applicationReference || '');
+            }
+            if (form.category === 'Scam') {
+                formData.append('scamChannel', form.scamChannel);
+                formData.append('approximateDate', form.approximateDate || '');
+            }
+            if (form.category === 'Corruption') {
+                formData.append('departmentOrService', form.departmentOrService || '');
+                formData.append('approximateDate', form.approximateDate || '');
+            }
+            if (lat !== null) formData.append('lat', String(lat));
+            if (lng !== null) formData.append('lng', String(lng));
             // Append actual image files for multer
             images.forEach(img => { if (img.file) formData.append('images', img.file); });
 
             const { data } = await api.post('/complaints', formData, {
                 headers: { 'Content-Type': 'multipart/form-data' },
             });
-            setForm({ title: '', description: '', category: 'Infrastructure', exactAddress: '', street: '', city: '', district: '', state: '', pincode: '', lat: null, lng: null, isPublic: false });
+            setForm({ title: '', description: '', category: 'Infrastructure', ...emptyLocation, isPublic: false, infrastructureSubtype: '', assetReference: '', serviceName: '', serviceChannel: 'online', applicationReference: '', serviceOffice: '', applicationDate: '', reportedReference: '', scamChannel: 'online', approximateDate: '', departmentOrService: '' });
             setImages([]);
-            setLocState('idle');
-            setPinPickerOpen(false);
+            resetLocationControls();
             setDuplicates(null); setContinuedKey(''); setDuplicateKey('');
             onSuccess(data);
             onClose();
@@ -222,6 +364,7 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
             console.error('Complaint error:', err.response?.data || err.message);
             setError(err.response?.data?.message || err.message || 'Failed to create complaint. Please try again.');
         } finally {
+            submitting.current = false;
             setLoading(false);
         }
     };
@@ -243,23 +386,24 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
 
     return (
         <AnimatePresence>
-            <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+            <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4"
                 style={{ fontFamily: "'Syne','DM Sans',sans-serif" }}>
                 <style>{`@import url('https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Sans:wght@300;400;500&display=swap');`}</style>
 
-                <div className="absolute inset-0" onClick={onClose} />
+                <div className="absolute inset-0" onClick={close} />
 
                 <Motion.div
                     initial={{ scale: 0.94, opacity: 0, y: 16 }}
                     animate={{ scale: 1, opacity: 1, y: 0 }}
                     exit={{ scale: 0.94, opacity: 0, y: 16 }}
                     transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-                    className="relative w-full max-w-lg rounded-3xl overflow-hidden"
-                    style={{ background: 'rgba(10,16,30,0.97)', border: '1px solid rgba(255,255,255,0.1)', backdropFilter: 'blur(24px)', maxHeight: '92vh', overflowY: 'auto' }}
+                    role="dialog" aria-modal="true" aria-labelledby="complaint-heading"
+                    className="relative flex max-h-[calc(100dvh-1rem)] w-full max-w-xl flex-col overflow-hidden rounded-3xl sm:max-h-[92dvh]"
+                    style={{ background: 'rgba(10,16,30,0.97)', border: '1px solid rgba(255,255,255,0.1)', backdropFilter: 'blur(24px)' }}
                     onClick={e => e.stopPropagation()}>
 
                     {/* ── Header ── */}
-                    <div className="sticky top-0 z-10 flex justify-between items-center px-7 py-5"
+                    <div className="flex shrink-0 justify-between items-center px-4 py-3 sm:px-7 sm:py-5"
                         style={{ background: 'rgba(10,16,30,0.97)', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
                         <div>
                             <div className="inline-flex items-center gap-2 text-xs text-emerald-400 font-medium mb-1">
@@ -267,34 +411,21 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
                                     className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" />
                                 New Complaint
                             </div>
-                            <h2 className="text-xl font-extrabold text-white tracking-tight">File a Grievance</h2>
+                            <h2 id="complaint-heading" className="text-xl font-extrabold text-white tracking-tight">File a Grievance</h2>
                         </div>
-                        <Motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={onClose}
+                        <Motion.button type="button" aria-label="Close complaint form" disabled={loading} whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={close}
                             className="w-8 h-8 rounded-xl flex items-center justify-center text-white/50 hover:text-white"
                             style={{ background: 'rgba(255,255,255,0.06)' }}>✕</Motion.button>
                     </div>
 
                     {/* ── Form ── */}
-                    <form onSubmit={handleSubmit} className="px-7 py-6 space-y-5">
-
-                        {/* Error banner */}
-                        <AnimatePresence>
-                            {error && (
-                                <Motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }}
-                                    exit={{ opacity: 0, height: 0 }}
-                                    className="flex items-start gap-3 p-3.5 rounded-2xl overflow-hidden"
-                                    style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)' }}>
-                                    <span className="text-red-400 flex-shrink-0">⚠</span>
-                                    <p className="text-red-400 text-sm" style={{ fontFamily: "'DM Sans',sans-serif" }}>{error}</p>
-                                </Motion.div>
-                            )}
-                        </AnimatePresence>
+                    <form id="citizen-complaint-form" onSubmit={handleSubmit} className="min-h-0 space-y-5 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-5 sm:px-7">
 
                         {/* Title */}
                         <div>
-                            <label className="block text-xs font-semibold text-white/35 uppercase tracking-widest mb-2.5"
+                            <label htmlFor="complaint-title" className="block text-xs font-semibold text-white/35 uppercase tracking-widest mb-2.5"
                                 style={{ fontFamily: "'DM Sans',sans-serif" }}>Title *</label>
-                            <input type="text" required value={form.title}
+                            <input id="complaint-title" type="text" required maxLength={160} value={form.title}
                                 onChange={e => { setForm(f => ({ ...f, title: e.target.value })); setError(''); }}
                                 onFocus={() => setFocusedField('title')} onBlur={() => setFocusedField(null)}
                                 style={inputStyle('title')} placeholder="e.g. Broken street light on MG Road" />
@@ -307,8 +438,9 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
                             <div className="grid grid-cols-2 gap-2">
                                 {CATEGORIES.map(cat => (
                                     <Motion.button key={cat} type="button" whileTap={{ scale: 0.97 }}
-                                        onClick={() => setForm(f => ({ ...f, category: cat }))}
-                                        className="flex items-center gap-2.5 px-4 py-3 rounded-2xl text-sm font-medium text-left transition-all duration-200"
+                                        onClick={() => changeCategory(cat)}
+                                        aria-pressed={form.category === cat}
+                                        className="flex min-w-0 items-center gap-2 px-2.5 py-3 sm:px-4 rounded-2xl text-sm font-medium text-left transition-all duration-200"
                                         style={{
                                             background: form.category === cat ? 'rgba(16,185,129,0.1)' : 'rgba(255,255,255,0.04)',
                                             border: `1px solid ${form.category === cat ? 'rgba(16,185,129,0.4)' : 'rgba(255,255,255,0.08)'}`,
@@ -324,9 +456,9 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
 
                         {/* Description */}
                         <div>
-                            <label className="block text-xs font-semibold text-white/35 uppercase tracking-widest mb-2.5"
-                                style={{ fontFamily: "'DM Sans',sans-serif" }}>Description *</label>
-                            <textarea required value={form.description}
+                            <label htmlFor="complaint-description" className="block text-xs font-semibold text-white/35 uppercase tracking-widest mb-2.5"
+                                style={{ fontFamily: "'DM Sans',sans-serif" }}>{form.category === 'Corruption' ? 'What happened? *' : 'Description *'}</label>
+                            <textarea id="complaint-description" required maxLength={10000} value={form.description}
                                 onChange={e => { setForm(f => ({ ...f, description: e.target.value })); setError(''); }}
                                 onFocus={() => setFocusedField('desc')} onBlur={() => setFocusedField(null)}
                                 style={{ ...inputStyle('desc'), height: 100, resize: 'vertical' }}
@@ -335,175 +467,66 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
                                 style={{ fontFamily: "'DM Sans',sans-serif" }}>{form.description.length} chars</p>
                         </div>
 
-                        {/* ══════════════════════════════════════════ */}
-                        {/* ── LOCATION SECTION ── */}
-                        {/* ══════════════════════════════════════════ */}
-                        <div>
-                            <label className="block text-xs font-semibold text-white/35 uppercase tracking-widest mb-3"
-                                style={{ fontFamily: "'DM Sans',sans-serif" }}>Location *</label>
-
-                            {/* Auto-detect button */}
-                            {locState === 'idle' || locState === 'error' ? (
-                                <div className="space-y-3">
-                                    <Motion.button type="button" whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.97 }}
-                                        onClick={detectLocation}
-                                        className="w-full flex items-center justify-center gap-3 py-3.5 rounded-2xl font-semibold text-sm transition-all"
-                                        style={{
-                                            background: 'rgba(16,185,129,0.08)',
-                                            border: '1px solid rgba(16,185,129,0.25)',
-                                            color: '#10b981',
-                                            fontFamily: "'DM Sans',sans-serif",
-                                        }}>
-                                        <span className="text-lg">📍</span>
-                                        Auto-detect My Location
-                                        <span className="text-xs text-emerald-400/60 ml-1">(GPS)</span>
-                                    </Motion.button>
-
-                                    {locError && (
-                                        <Motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-                                            className="text-xs text-amber-400 text-center px-2"
-                                            style={{ fontFamily: "'DM Sans',sans-serif" }}>
-                                            ⚠ {locError}
-                                        </Motion.p>
-                                    )}
-
-                                    <div className="flex items-center gap-3">
-                                        <div className="flex-1 h-px" style={{ background: 'rgba(255,255,255,0.06)' }} />
-                                        <span className="text-xs text-white/20" style={{ fontFamily: "'DM Sans',sans-serif" }}>or enter manually</span>
-                                        <div className="flex-1 h-px" style={{ background: 'rgba(255,255,255,0.06)' }} />
-                                    </div>
-
-                                    {/* Manual entry */}
-                                    <div>
-                                        <input type="text" value={form.exactAddress}
-                                            onChange={e => setForm(f => ({ ...f, exactAddress: e.target.value, lat: null, lng: null }))}
-                                            onFocus={() => setFocusedField('addr')} onBlur={() => setFocusedField(null)}
-                                            style={inputStyle('addr')}
-                                            placeholder="Exact address (House no., Street, Area...)" />
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-3">
-                                        <input type="text" value={form.city}
-                                            onChange={e => setForm(f => ({ ...f, city: e.target.value, lat: null, lng: null }))}
-                                            onFocus={() => setFocusedField('city')} onBlur={() => setFocusedField(null)}
-                                            style={inputStyle('city')} placeholder="City" />
-                                        <input type="text" value={form.district}
-                                            onChange={e => setForm(f => ({ ...f, district: e.target.value, lat: null, lng: null }))}
-                                            onFocus={() => setFocusedField('dist')} onBlur={() => setFocusedField(null)}
-                                            style={inputStyle('dist')} placeholder="District" />
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-3">
-                                        <input type="text" value={form.state}
-                                            onChange={e => setForm(f => ({ ...f, state: e.target.value, lat: null, lng: null }))}
-                                            onFocus={() => setFocusedField('state')} onBlur={() => setFocusedField(null)}
-                                            style={inputStyle('state')} placeholder="State" />
-                                        <input type="text" value={form.pincode}
-                                            onChange={e => setForm(f => ({ ...f, pincode: e.target.value, lat: null, lng: null }))}
-                                            onFocus={() => setFocusedField('pin')} onBlur={() => setFocusedField(null)}
-                                            style={inputStyle('pin')} placeholder="Pincode" />
-                                    </div>
-                                </div>
-
-                            ) : locState === 'detecting' ? (
-                                // Detecting animation
-                                <Motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-                                    className="flex flex-col items-center justify-center py-8 rounded-2xl gap-3"
-                                    style={{ background: 'rgba(16,185,129,0.05)', border: '1px solid rgba(16,185,129,0.15)' }}>
-                                    <Motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1.2, ease: 'linear' }}
-                                        className="w-8 h-8 border-2 border-emerald-500/30 border-t-emerald-400 rounded-full" />
-                                    <p className="text-sm text-emerald-400 font-medium" style={{ fontFamily: "'DM Sans',sans-serif" }}>
-                                        Detecting your location…
-                                    </p>
-                                    <p className="text-xs text-white/25" style={{ fontFamily: "'DM Sans',sans-serif" }}>
-                                        Please allow location access if prompted
-                                    </p>
-                                </Motion.div>
-
-                            ) : (
-                                // Detected — show result + allow editing
-                                <Motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
-                                    className="rounded-2xl overflow-hidden"
-                                    style={{ border: '1px solid rgba(16,185,129,0.25)', background: 'rgba(16,185,129,0.04)' }}>
-
-                                    {/* Detected header */}
-                                    <div className="flex items-center justify-between px-4 py-3"
-                                        style={{ borderBottom: '1px solid rgba(16,185,129,0.12)' }}>
-                                        <div className="flex items-center gap-2">
-                                            <span className="text-base">📍</span>
-                                            <span className="text-xs font-semibold text-emerald-400"
-                                                style={{ fontFamily: "'DM Sans',sans-serif" }}>Location Detected</span>
-                                            {form.lat && (
-                                                <span className="text-[10px] text-white/20 font-mono"
-                                                    style={{ fontFamily: "'DM Sans',sans-serif" }}>
-                                                    {form.lat.toFixed(4)}, {form.lng.toFixed(4)}
-                                                </span>
-                                            )}
-                                        </div>
-                                        <Motion.button type="button" whileTap={{ scale: 0.9 }} onClick={clearLocation}
-                                            className="text-xs text-white/30 hover:text-white/60 transition-colors px-2 py-1 rounded-lg"
-                                            style={{ fontFamily: "'DM Sans',sans-serif", background: 'rgba(255,255,255,0.04)' }}>
-                                            ✕ Clear
-                                        </Motion.button>
-                                    </div>
-
-                                    {/* Editable fields — pre-filled from GPS */}
-                                    <div className="p-4 space-y-3">
-                                        <div>
-                                            <label className="block text-[10px] text-white/25 mb-1.5 uppercase tracking-wider"
-                                                style={{ fontFamily: "'DM Sans',sans-serif" }}>Exact Address</label>
-                                            <input type="text" value={form.exactAddress}
-                                                onChange={e => setForm(f => ({ ...f, exactAddress: e.target.value, lat: null, lng: null }))}
-                                                onFocus={() => setFocusedField('addr')} onBlur={() => setFocusedField(null)}
-                                                style={{ ...inputStyle('addr'), fontSize: 12 }}
-                                                placeholder="Edit if needed..." />
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            {[
-                                                { key: 'street', label: 'Street / Area' },
-                                                { key: 'city', label: 'City' },
-                                                { key: 'district', label: 'District' },
-                                                { key: 'state', label: 'State' },
-                                                { key: 'pincode', label: 'Pincode' },
-                                            ].map(({ key, label }) => (
-                                                key === 'street' ? (
-                                                    <div key={key} className="col-span-2">
-                                                        <label className="block text-[10px] text-white/25 mb-1.5 uppercase tracking-wider"
-                                                            style={{ fontFamily: "'DM Sans',sans-serif" }}>{label}</label>
-                                                        <input type="text" value={form[key]}
-                                                            onChange={e => setForm(f => ({ ...f, [key]: e.target.value, ...(f.pinSelected ? {} : { lat: null, lng: null }) }))}
-                                                            onFocus={() => setFocusedField(key)} onBlur={() => setFocusedField(null)}
-                                                            style={{ ...inputStyle(key), fontSize: 12 }} placeholder={label} />
-                                                    </div>
-                                                ) : (
-                                                    <div key={key}>
-                                                        <label className="block text-[10px] text-white/25 mb-1.5 uppercase tracking-wider"
-                                                            style={{ fontFamily: "'DM Sans',sans-serif" }}>{label}</label>
-                                                        <input type="text" value={form[key]}
-                                                            onChange={e => setForm(f => ({ ...f, [key]: e.target.value, ...(f.pinSelected ? {} : { lat: null, lng: null }) }))}
-                                                            onFocus={() => setFocusedField(key)} onBlur={() => setFocusedField(null)}
-                                                            style={{ ...inputStyle(key), fontSize: 12 }} placeholder={label} />
-                                                    </div>
-                                                )
-                                            ))}
-                                        </div>
-                                        <p className="text-[10px] text-white/20" style={{ fontFamily: "'DM Sans',sans-serif" }}>
-                                            ✏️ You can edit any field above to add more detail (e.g. flat number, landmark)
-                                        </p>
-                                    </div>
-                                </Motion.div>
-                            )}
-                        </div>
-
-                        <div className="space-y-3">
-                            <button type="button" className="text-xs text-emerald-300 underline" onClick={() => setPinPickerOpen(!pinPickerOpen)}>{pinPickerOpen ? 'Hide location pin picker' : 'Choose a map pin (optional)'}</button>
-                            {pinPickerOpen && <>
-                                <LocationPicker lat={form.lat} lng={form.lng} onChange={point => setForm(previous => ({ ...previous, ...point, pinSelected: true }))} />
-                                <div className="grid grid-cols-2 gap-3">{['lat', 'lng'].map(key => <label key={key} className="text-xs text-white/60">{key === 'lat' ? 'Latitude' : 'Longitude'}<input aria-label={key === 'lat' ? 'Latitude' : 'Longitude'} type="number" step="any" min={key === 'lat' ? -90 : -180} max={key === 'lat' ? 90 : 180} value={form[key] ?? ''} onChange={event => setForm(previous => ({ ...previous, [key]: event.target.value === '' ? null : Number(event.target.value), pinSelected: true }))} style={inputStyle(key)} /></label>)}</div>
-                                <button type="button" className="text-xs text-white/60 underline" onClick={() => setForm(previous => ({ ...previous, lat: null, lng: null, pinSelected: false }))}>Remove pin</button>
-                            </>}
-                        </div>
-                        <DuplicateSuggestions result={duplicates} loading={checkingDuplicates} error={duplicateError} continued={Boolean(duplicateKey && continuedKey === duplicateKey)} onContinue={() => { setContinuedKey(duplicateKey); setError(''); }} />
+                        {form.category === 'Scam' && <p>For financial cyber fraud, call <a href="tel:1930">1930</a> immediately or report on the <a href="https://cybercrime.gov.in/" target="_blank" rel="noreferrer" className="underline">National Cyber Crime Reporting Portal</a>. You can also continue your private CivicConnect case.</p>}
+                        {form.category === 'Corruption' && <p>For a Telangana bribery allegation, the ACB helpline is <a href="tel:1064">1064</a>. CivicConnect records a confidential internal review.</p>}
+                        {form.category === 'Infrastructure' && form.infrastructureSubtype === 'Streetlight' && <p>For exposed wiring or immediate danger, keep clear and contact local emergency services. Routine repairs can continue here.</p>}
+                        {form.category === 'Infrastructure' && <div>
+                            <label htmlFor="complaint-subtype" className="block text-xs font-semibold text-white/35 uppercase tracking-widest mb-2">Issue subtype</label>
+                            <select id="complaint-subtype" value={form.infrastructureSubtype} onChange={event => setForm(previous => ({ ...previous, infrastructureSubtype: event.target.value }))} style={inputStyle('subtype')} required>
+                                <option value="">Choose subtype</option>{['Streetlight', 'Road', 'Water supply', 'Drainage', 'Waste', 'Other'].map(value => <option key={value} value={value}>{value}</option>)}
+                            </select>
+                        </div>}
+                        {isHyderabadSelected && form.category === 'Infrastructure' && form.infrastructureSubtype === 'Streetlight' && <section aria-label="Hyderabad streetlight guidance" className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-white/65 space-y-1.5" aria-live="polite">
+                            <p className="font-semibold text-white/80">Hyderabad streetlight guidance</p>
+                            {!currentPilotPreview ? <p>Checking confirmed pilot coverage…</p>
+                                : currentPilotPreview.status === 'eligible' ? <>
+                                    <p>Confirmed pin is within {currentPilotPreview.coverageName} pilot coverage. CivicConnect does not submit reports to the official channel.</p>
+                                    <a className="text-emerald-300 underline" href={currentPilotPreview.recommendationUrl} target="_blank" rel="noreferrer">Open My CURE to submit and track with the authority</a>
+                                </>
+                                    : <>
+                                        <p>{currentPilotPreview.reason === 'confirmed_pin_required' ? 'Confirm a map pin to check pilot coverage.'
+                                            : currentPilotPreview.reason === 'outside_verified_pilot_coverage' ? 'This pin is outside configured pilot coverage; the report needs manual routing review.'
+                                                : currentPilotPreview.reason === 'city_pin_mismatch' || currentPilotPreview.reason === 'city_state_mismatch' ? 'The reported city and confirmed pin do not match the pilot area.'
+                                                    : currentPilotPreview.reason === 'preview_unavailable' ? 'Pilot coverage could not be checked.'
+                                                        : 'No staff-verified pilot boundary is configured for this location.'}</p>
+                                    </>}
+                        </section>}
+                        {form.category === 'Public Service' && <div className="space-y-3">
+                            <input type="text" value={form.serviceName} maxLength={160} onChange={event => setForm(previous => ({ ...previous, serviceName: event.target.value }))} style={inputStyle('serviceName')} placeholder="Service name (required)" aria-label="Public service name" required />
+                            <select value={form.serviceChannel} onChange={event => changeLocationChannel('serviceChannel', event.target.value)} style={inputStyle('serviceChannel')} aria-label="Where did the service issue happen?">
+                                <option value="online">Online</option><option value="office">At an office</option>
+                            </select>
+                            <label>Issuing office or mandal (if known)<input value={form.serviceOffice} maxLength={160} style={inputStyle('serviceOffice')} onChange={e => setForm(previous => ({ ...previous, serviceOffice: e.target.value }))} /></label>
+                            <label>Application date (if known)<input type="date" value={form.applicationDate} style={inputStyle('applicationDate')} onChange={e => setForm(previous => ({ ...previous, applicationDate: e.target.value }))} /></label>
+                            <input type="text" value={form.applicationReference} maxLength={120} onChange={event => setForm(previous => ({ ...previous, applicationReference: event.target.value }))} style={inputStyle('applicationReference')} placeholder="Application reference (optional)" aria-label="Application reference (optional)" />
+                        </div>}
+                        {form.category === 'Scam' && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <select value={form.scamChannel} onChange={event => changeLocationChannel('scamChannel', event.target.value)} style={inputStyle('scamChannel')} aria-label="How did the scam happen?">
+                                <option value="online">Online</option><option value="phone">By phone</option><option value="in_person">In person</option>
+                            </select>
+                            <label className="text-xs text-white/50">Approximate date<input type="date" value={form.approximateDate} max={new Date().toISOString().slice(0, 10)} onChange={event => setForm(previous => ({ ...previous, approximateDate: event.target.value }))} style={inputStyle('approximateDate')} /></label>
+                        </div>}
+                        <ComplaintLocationFields
+                            key={`${form.category}-${form.serviceChannel}-${form.scamChannel}`}
+                            form={form} inputStyle={inputStyle} setFocusedField={setFocusedField}
+                            locationQuery={locationQuery} updateLocationQuery={updateLocationQuery}
+                            places={places} searchingPlaces={searchingPlaces} searchLocations={searchLocations}
+                            selectPlace={place => setPin({ lat: place.lat, lng: place.lng }, place)}
+                            detecting={detecting} detectLocation={detectLocation} locError={locError}
+                            updateWrittenLocation={updateWrittenLocation}
+                            updateAssetReference={assetReference => setForm(previous => ({ ...previous, assetReference }))}
+                            pinPickerOpen={pinPickerOpen} setPinPickerOpen={setPinPickerOpen}
+                            coordinateDraft={coordinateDraft} editCoordinates={editCoordinates}
+                            setPin={setPin} confirmPin={confirmPin} clearPin={clearPin}
+                        />
+                        <label className="block text-sm text-white/75">External complaint reference (optional, unverified)<input maxLength={160} style={inputStyle('reportedReference')} value={form.reportedReference} onChange={e => setForm(previous => ({ ...previous, reportedReference: e.target.value }))} /></label>
+                        {form.category === 'Corruption' && <div className="space-y-3">
+                            <input type="text" value={form.departmentOrService} maxLength={160} onChange={event => setForm(previous => ({ ...previous, departmentOrService: event.target.value }))} style={inputStyle('departmentOrService')} placeholder="Department or service involved (optional)" aria-label="Department or service involved" />
+                            <label className="block text-xs text-white/50">Approximate date<input type="date" value={form.approximateDate} max={new Date().toISOString().slice(0, 10)} onChange={event => setForm(previous => ({ ...previous, approximateDate: event.target.value }))} style={inputStyle('approximateDate')} /></label>
+                        </div>}
+                        {currentDuplicateKey && !['Scam', 'Corruption'].includes(form.category) && <DuplicateSuggestions result={currentDuplicateKey === duplicateKey ? duplicates : null} loading={checkingDuplicates} error={duplicateError} continued={continuedKey === currentDuplicateKey} onContinue={() => { setContinuedKey(duplicateKey); setError(''); }} />}
                         {/* Image Upload */}
-                        <div>
+                        {['Scam', 'Corruption'].includes(form.category) ? <p className="text-sm text-amber-200/80">Photo attachments are disabled for Scam and Corruption reports until authenticated evidence delivery is available. Your written report can still be submitted privately.</p> : <div>
                             <label className="block text-xs font-semibold text-white/35 uppercase tracking-widest mb-2.5"
                                 style={{ fontFamily: "'DM Sans',sans-serif" }}>
                                 Attach Photos <span className="normal-case text-white/20">(max 2, optional)</span>
@@ -530,24 +553,26 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
                                     </label>
                                 )}
                             </div>
-                        </div>
+                        </div>}
 
-                        <p className="text-sm text-white/60">A written address is sufficient. Map lookup is optional. {capabilities?.uploads === false && 'Image uploads are unavailable; submit without photos.'} {capabilities?.email === false && 'Email notifications are disabled; check your dashboard for updates.'}</p>
-                        <label className="flex items-start gap-2 text-sm text-white/70">
+                        {(capabilities?.uploads === false || capabilities?.email === false) && <p className="text-sm text-white/60">{capabilities?.uploads === false && !['Scam', 'Corruption'].includes(form.category) && 'Image uploads are unavailable. You can submit without photos. '} {capabilities?.email === false && 'Email notifications are disabled. Check your dashboard for updates.'}</p>}
+                        {['Scam', 'Corruption'].includes(form.category) ? <p className="text-xs text-white/55">This report stays private and is excluded from public feeds, public maps, tracking results, counts, and nearby suggestions.</p> : <label className="flex items-start gap-2 text-sm text-white/70">
                             <input type="checkbox" checked={form.isPublic}
                                 onChange={event => setForm({ ...form, isPublic: event.target.checked })}
                                 className="mt-1 accent-emerald-500" />
                             <span>Share on the public feed. Your name, complaint details, location, and photos will be visible.</span>
-                        </label>
+                        </label>}
 
-                        {/* Actions */}
-                        <div className="flex gap-3 pt-2 pb-1">
-                            <Motion.button type="button" whileTap={{ scale: 0.97 }} onClick={onClose}
+                    </form>
+                    <div className="shrink-0 space-y-2 border-t border-white/10 px-4 py-3 sm:px-7">
+                        {error && <p role="alert" className="max-h-24 overflow-auto break-words rounded-xl bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
+                        <div className="flex gap-3">
+                            <Motion.button type="button" disabled={loading} whileTap={{ scale: 0.97 }} onClick={close}
                                 className="flex-1 py-3.5 rounded-2xl text-sm font-semibold text-white/60 hover:text-white transition-colors"
                                 style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.08)', fontFamily: "'DM Sans',sans-serif" }}>
                                 Cancel
                             </Motion.button>
-                            <Motion.button type="submit" disabled={loading} whileTap={{ scale: 0.97 }}
+                            <Motion.button type="submit" form="citizen-complaint-form" disabled={loading} whileTap={{ scale: 0.97 }}
                                 className="flex-[2] py-3.5 rounded-2xl text-sm font-bold relative overflow-hidden group disabled:opacity-60 disabled:cursor-not-allowed">
                                 <span className="absolute inset-0 bg-gradient-to-r from-emerald-500 to-blue-600" />
                                 <span className="absolute inset-0 bg-gradient-to-r from-blue-600 to-purple-600 opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
@@ -560,28 +585,9 @@ export default function NewComplaintModal({ isOpen, onClose, onSuccess }) {
                                 </span>
                             </Motion.button>
                         </div>
-                    </form>
+                    </div>
                 </Motion.div>
             </div>
         </AnimatePresence>
     );
-}
-
-async function geocodeAddress(address) {
-    const params = new URLSearchParams({
-        q: address,
-        format: 'jsonv2',
-        limit: '1',
-        countrycodes: 'in',
-    });
-    const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
-        headers: { 'Accept-Language': 'en' },
-        signal: AbortSignal.timeout(4000),
-    });
-    if (!res.ok) throw new Error('Address lookup failed');
-
-    const [match] = await res.json();
-    const lat = Number(match?.lat);
-    const lng = Number(match?.lon);
-    return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
 }

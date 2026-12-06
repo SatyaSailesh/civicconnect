@@ -32,7 +32,6 @@ const PRIORITY_CFG = {
     'Critical': { color: '#ef4444', bg: 'rgba(239,68,68,0.1)' },
 };
 const CAT_ICONS = { Infrastructure: '🏗️', Corruption: '⚖️', Scam: '🚨', 'Public Service': '🏛️' };
-const LEVELS = ['', 'Local Office', 'Municipal Officer', 'Legislative Assembly', 'Chief Minister'];
 const PIE_COLORS = ['#f59e0b', '#3b82f6', '#10b981', '#ef4444'];
 
 function timeAgo(d) {
@@ -100,132 +99,6 @@ function ImageGallery({ images, onClose }) {
     );
 }
 
-// ─── Escalation Modal ─────────────────────────────────────────────────────────
-function EscalateModal({ complaint, onClose, onEscalated }) {
-    const [reason, setReason] = useState('');
-    const [saving, setSaving] = useState(false);
-    const [preview, setPreview] = useState(false);
-    const [letter, setLetter] = useState('');
-    const nextLevel = (complaint.escalationLevel || 1) + 1;
-    const toAuth = LEVELS[nextLevel];
-
-    const handleEscalate = async () => {
-        if (!reason.trim()) return;
-        setSaving(true);
-        try {
-            const { data } = await api.post(`/complaints/${complaint._id}/escalate`, { reason });
-            setLetter(data.letter.letterText);
-            setPreview(true);
-            onEscalated(data.complaint);
-        } catch (err) {
-            alert(err.response?.data?.message || 'Escalation failed');
-        } finally { setSaving(false); }
-    };
-
-    return (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4"
-            style={{ fontFamily: "'Syne','DM Sans',sans-serif" }} onClick={onClose}>
-            <Motion.div initial={{ scale: 0.94, opacity: 0, y: 16 }} animate={{ scale: 1, opacity: 1, y: 0 }}
-                transition={{ duration: 0.28 }} className="w-full max-w-lg rounded-3xl overflow-hidden"
-                style={{ background: 'rgba(10,16,30,0.97)', border: '1px solid rgba(255,255,255,0.1)', maxHeight: '90vh', overflowY: 'auto' }}
-                onClick={e => e.stopPropagation()}>
-
-                <div className="px-7 py-5 flex items-center justify-between"
-                    style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-                    <div>
-                        <p className="text-xs text-red-400 font-semibold mb-0.5">⚠ Escalate Complaint</p>
-                        <h3 className="text-lg font-extrabold text-white">{complaint.title}</h3>
-                    </div>
-                    <button onClick={onClose} className="w-8 h-8 rounded-xl flex items-center justify-center text-white/40"
-                        style={{ background: 'rgba(255,255,255,0.06)' }}><Icon.x className="w-4 h-4" /></button>
-                </div>
-
-                {!preview ? (
-                    <div className="px-7 py-6 space-y-5">
-                        {/* Current → Next level */}
-                        <div className="flex items-center gap-4 p-4 rounded-2xl"
-                            style={{ background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.15)' }}>
-                            <div className="text-center flex-1">
-                                <p className="text-[10px] text-white/30 mb-1">FROM</p>
-                                <p className="text-sm font-bold text-white">{LEVELS[complaint.escalationLevel || 1]}</p>
-                            </div>
-                            <Icon.arrow className="w-6 h-6 text-red-400 flex-shrink-0" />
-                            <div className="text-center flex-1">
-                                <p className="text-[10px] text-white/30 mb-1">TO</p>
-                                <p className="text-sm font-bold" style={{ color: '#ef4444' }}>{toAuth}</p>
-                            </div>
-                        </div>
-
-                        {nextLevel > 4 ? (
-                            <p className="text-center text-red-400 py-4">Already at maximum escalation level.</p>
-                        ) : (
-                            <>
-                                <div>
-                                    <label className="block text-xs font-semibold text-white/35 uppercase tracking-widest mb-2.5"
-                                        style={{ fontFamily: "'DM Sans',sans-serif" }}>
-                                        Reason for Escalation *
-                                    </label>
-                                    <textarea value={reason} onChange={e => setReason(e.target.value)} rows={5}
-                                        placeholder={`Why is this complaint being escalated to ${toAuth}?\n\nE.g. No response from Local Office in 7 days. Issue is causing public inconvenience and requires immediate attention at a higher level.`}
-                                        className="w-full rounded-2xl px-4 py-3 text-sm text-white resize-none outline-none"
-                                        style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', fontFamily: "'DM Sans',sans-serif" }} />
-                                </div>
-                                <p className="text-xs text-white/25" style={{ fontFamily: "'DM Sans',sans-serif" }}>
-                                    📄 A formal government-style letter will be auto-generated and attached to this complaint.
-                                </p>
-                                <Motion.button whileTap={{ scale: 0.97 }} onClick={handleEscalate}
-                                    disabled={saving || !reason.trim()}
-                                    className="w-full py-3.5 rounded-2xl font-bold text-sm relative overflow-hidden group disabled:opacity-50">
-                                    <span className="absolute inset-0 bg-gradient-to-r from-red-500 to-orange-500" />
-                                    <span className="relative z-10 flex items-center justify-center gap-2 text-white">
-                                        {saving
-                                            ? <><Motion.span animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 0.8, ease: 'linear' }}
-                                                className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full" />Escalating…</>
-                                            : <>🔺 Escalate to {toAuth}</>}
-                                    </span>
-                                </Motion.button>
-                            </>
-                        )}
-                    </div>
-                ) : (
-                    // Letter preview
-                    <div className="px-7 py-6 space-y-4">
-                        <div className="flex items-center gap-2 mb-2">
-                            <span className="text-emerald-400 text-lg">✅</span>
-                            <p className="font-bold text-white">Escalation successful — Letter generated</p>
-                        </div>
-                        <div className="p-4 rounded-2xl overflow-auto text-xs leading-relaxed whitespace-pre-wrap"
-                            style={{
-                                background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)',
-                                color: 'rgba(255,255,255,0.7)', fontFamily: 'monospace', maxHeight: 320
-                            }}>
-                            {letter}
-                        </div>
-                        <div className="flex gap-3">
-                            <button onClick={() => {
-                                const blob = new Blob([letter], { type: 'text/plain' });
-                                const a = document.createElement('a');
-                                a.href = URL.createObjectURL(blob);
-                                a.download = `escalation-${complaint.complaintId || complaint._id.slice(-6)}.txt`;
-                                a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-                            }} className="flex-1 flex items-center justify-center gap-2 py-3 rounded-2xl text-sm font-semibold"
-                                style={{ background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.2)', color: '#10b981', fontFamily: "'DM Sans',sans-serif" }}>
-                                <Icon.download className="w-4 h-4" /> Download Letter
-                            </button>
-                            <button onClick={onClose} className="flex-1 py-3 rounded-2xl text-sm font-semibold text-white"
-                                style={{ background: 'rgba(255,255,255,0.06)', fontFamily: "'DM Sans',sans-serif" }}>
-                                Close
-                            </button>
-                        </div>
-                    </div>
-                )}
-            </Motion.div>
-        </div>
-    );
-}
-
-// ─── Update + Message Modal ───────────────────────────────────────────────────
 function DetailModal({ complaint: initialComplaint, onClose, onSave, onRecord }) {
     const [complaint, setComplaint] = useState(initialComplaint);
     const [tab, setTab] = useState('update'); // update | images | messages | letter
@@ -289,7 +162,7 @@ function DetailModal({ complaint: initialComplaint, onClose, onSave, onRecord })
         { key: 'update', label: 'Update', icon: '⚙️' },
         { key: 'images', label: `Images (${complaint.images?.length || 0})`, icon: '📸' },
         { key: 'messages', label: `Thread (${complaint.messages?.length || 0})`, icon: '💬' },
-        ...(complaint.escalationLetters?.length ? [{ key: 'letter', label: 'Letters', icon: '📄' }] : []),
+        ...(complaint.escalationLetters?.length ? [{ key: 'letter', label: 'Historical drafts', icon: '📄' }] : []),
     ];
 
     return (
@@ -347,6 +220,8 @@ function DetailModal({ complaint: initialComplaint, onClose, onSave, onRecord })
                             <section className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
                                 <h4 className="text-sm font-semibold text-white">Department routing</h4>
                                 <p className="text-xs text-white/45">{complaint.routingStatus === 'review' ? 'Unmatched report · admin review queue' : `Current: ${complaint.assignedDepartment || 'Review Queue'} · ${complaint.jurisdiction || 'No jurisdiction'}`}</p>
+                                <a href={'/department-work?case=' + complaint._id} className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/30 px-3 py-2 text-sm text-emerald-200">Department Operations <Icon.arrow className="h-4 w-4" /></a>
+                                {complaint.pilotRouting && <p className="text-xs text-amber-200">Hyderabad pilot {complaint.pilotRouting.status === 'eligible' ? `coverage matched (${complaint.pilotRouting.coverageName}); no authority handoff or escalation is configured.` : `requires review (${complaint.pilotRouting.reason}); verify location and receiving team.`}</p>}
                                 <input aria-label="Department" value={department} onChange={e => setDepartment(e.target.value)} placeholder="Department" className="w-full rounded-lg bg-white/5 p-2 text-sm text-white" />
                                 <input aria-label="Jurisdiction" value={jurisdiction} onChange={e => setJurisdiction(e.target.value)} placeholder="Jurisdiction / area" className="w-full rounded-lg bg-white/5 p-2 text-sm text-white" />
                                 <button disabled={saving || isWithdrawn || !department.trim() || !jurisdiction.trim()} onClick={async () => { setSaving(true); setSaveError(''); try { const { data } = await api.patch(`/complaints/${complaint._id}/assignment`, { department, jurisdiction, version: complaint.__v }); setComplaint(data); onRecord?.(data); } catch (error) { setSaveError(error.response?.data?.message || 'Could not assign department.'); } finally { setSaving(false); } }} className="rounded-lg bg-emerald-500/20 px-3 py-2 text-xs text-emerald-200 disabled:opacity-50">Assign / reassign</button>
@@ -386,6 +261,17 @@ function DetailModal({ complaint: initialComplaint, onClose, onSave, onRecord })
                                     <span>{complaint.location}</span>
                                 </div>
                             )}
+                            {(complaint.locationNote || complaint.locationNeedsReview || complaint.categoryDetails) && <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-white/60 space-y-1.5">
+                                {complaint.locationNote && <p><span className="text-white/35">Landmark directions:</span> {complaint.locationNote}</p>}
+                                {complaint.locationNeedsReview && <p className="text-amber-200">Written location requires review; no confirmed map pin was submitted.</p>}
+                                {complaint.categoryDetails?.subtype && <p><span className="text-white/35">Issue subtype:</span> {complaint.categoryDetails.subtype}</p>}
+                                {complaint.categoryDetails?.serviceName && <p><span className="text-white/35">Public service:</span> {complaint.categoryDetails.serviceName} ({complaint.categoryDetails.channel})</p>}
+                                {complaint.categoryDetails?.applicationReference && <p><span className="text-white/35">Application reference:</span> {complaint.categoryDetails.applicationReference}</p>}
+                                {complaint.categoryDetails?.channel && complaint.category === 'Scam' && <p><span className="text-white/35">Scam channel:</span> {complaint.categoryDetails.channel}</p>}
+                                {complaint.categoryDetails?.departmentOrService && <p><span className="text-white/35">Department or service:</span> {complaint.categoryDetails.departmentOrService}</p>}
+                                {complaint.categoryDetails?.approximateDate && <p><span className="text-white/35">Approximate date:</span> {complaint.categoryDetails.approximateDate}</p>}
+                                {complaint.evidenceNeedsRemediation && <p className="text-amber-200">Legacy evidence links are hidden pending private storage remediation.</p>}
+                            </div>}
 
                             {/* Priority */}
                             <div>
@@ -544,6 +430,7 @@ function DetailModal({ complaint: initialComplaint, onClose, onSave, onRecord })
                     {/* ── Escalation Letters Tab ── */}
                     {tab === 'letter' && (
                         <div className="space-y-4">
+                            <p className="text-sm text-slate-300">Earlier CivicConnect drafts. External delivery is unverified.</p>
                             {complaint.escalationLetters?.map((letter, i) => (
                                 <div key={i} className="rounded-2xl overflow-hidden"
                                     style={{ border: '1px solid rgba(239,68,68,0.2)' }}>
@@ -610,7 +497,6 @@ export default function AdminDashboard() {
     const tab = searchParams.get('tab');
     const activeTab = ['analytics', 'users', 'pending'].includes(tab) ? tab : 'complaints';
     const [selected, setSelected] = useState(null);
-    const [escalating, setEscalating] = useState(null);
 
     useEffect(() => { if (user && user.role !== 'admin') navigate('/citizen'); }, [user, navigate]);
     useEffect(() => { fetchAll(); }, []);
@@ -753,8 +639,9 @@ export default function AdminDashboard() {
                         }}>Command Centre</span>
                     </h1>
                     <p className="text-white/35 text-sm" style={{ fontFamily: "'DM Sans',sans-serif" }}>
-                        Manage grievances · Escalate complaints · Track resolutions
+                        Manage grievances · Review routing · Track resolutions
                     </p>
+                    <a href="/department-work" className="mt-4 inline-flex items-center gap-4 rounded-2xl border border-emerald-400/25 bg-emerald-400/5 px-4 py-3 text-sm font-semibold text-emerald-200 hover:bg-emerald-400/10 focus-visible:outline-emerald-300"><Icon.flag className="h-5 w-5" />Department Operations<Icon.arrow className="h-4 w-4" /></a>
                 </Motion.div>
 
                 {/* Stats */}
@@ -912,14 +799,7 @@ export default function AdminDashboard() {
                                                     style={{ background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.2)', color: '#10b981', fontFamily: "'DM Sans',sans-serif" }}>
                                                     Edit
                                                 </Motion.button>
-                                                {c.escalationLevel < 4 && !['Resolved', 'Rejected', 'Withdrawn'].includes(c.status) && (
-                                                    <Motion.button whileTap={{ scale: 0.9 }} onClick={() => setEscalating(c)}
-                                                        title="Escalate to higher authority"
-                                                        className="text-[11px] font-semibold px-2.5 py-1.5 rounded-xl"
-                                                        style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: '#ef4444', fontFamily: "'DM Sans',sans-serif" }}>
-                                                        🔺
-                                                    </Motion.button>
-                                                )}
+
                                             </div>
                                         </Motion.div>
                                     );
@@ -1131,14 +1011,6 @@ export default function AdminDashboard() {
             <AnimatePresence>
                 {selected && (
                     <DetailModal complaint={selected} onClose={() => setSelected(null)} onSave={handleUpdate} onRecord={updated => setComplaints(prev => prev.map(c => c._id === updated._id ? updated : c))} />
-                )}
-                {escalating && (
-                    <EscalateModal complaint={escalating} onClose={() => setEscalating(null)}
-                        onEscalated={(updated) => {
-                            setComplaints(prev => prev.map(c => c._id === updated._id ? updated : c));
-                            refreshDashboardStats();
-                            setEscalating(null);
-                        }} />
                 )}
             </AnimatePresence>
         </div>

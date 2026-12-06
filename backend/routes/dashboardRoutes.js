@@ -82,6 +82,8 @@ router.get("/citizen", auth, async (req, res) => {
                     latestComplaints: [
                         { $sort: { createdAt: -1 } },
                         { $limit: 5 },
+                        { $unset: ['workflow', 'workEvidence', 'routingReviewClock', 'routingReviewEvents', 'reportedReference'] },
+                        { $set: { images: { $cond: [{ $in: ['$category', ['Scam', 'Corruption']] }, [], '$images'] } } },
                     ],
                 },
             },
@@ -101,7 +103,7 @@ router.get("/citizen", auth, async (req, res) => {
             inProgress: stats.inProgress,
             resolved: stats.resolved,
             escalated: stats.escalated,
-            latestComplaints: result?.latestComplaints || [],
+            latestComplaints: (result?.latestComplaints || []).map(row => row.workflowSummary ? { ...row, workflowSummary: { ...row.workflowSummary, officialReceiptVerified: false } } : row),
         });
     } catch (err) {
         console.error("Citizen dashboard error:", err.message);

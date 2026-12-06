@@ -14,7 +14,8 @@ function routeComplaint(complaint) {
     const matches = ROUTES.filter(route => route.category === complaint.category
         && route.city.trim().toLowerCase() === String(complaint.city || '').trim().toLowerCase()
         && route.state.trim().toLowerCase() === String(complaint.state || '').trim().toLowerCase());
-    if (matches.length !== 1) return { assignedDepartment: '', jurisdiction: '', routingStatus: 'review', routingSource: 'unmatched' };
+    if (matches.length > 1) return { assignedDepartment: '', jurisdiction: '', routingStatus: 'review', routingSource: 'unmatched', conflicting: true };
+    if (!matches.length) return { assignedDepartment: '', jurisdiction: '', routingStatus: 'review', routingSource: 'unmatched' };
     const match = matches[0];
     if (match.demo === true) return { assignedDepartment: match.department.trim(), jurisdiction: match.jurisdiction.trim(), routingStatus: 'review', routingSource: 'demo' };
     if (match.verified !== true) return { assignedDepartment: '', jurisdiction: '', routingStatus: 'review', routingSource: 'unmatched' };

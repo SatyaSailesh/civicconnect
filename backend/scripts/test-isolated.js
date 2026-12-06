@@ -5,7 +5,7 @@ const path = require('node:path');
 async function main() {
     const mongo = await MongoMemoryServer.create({ instance: { ip: '127.0.0.1' } });
     try {
-        const child = spawn(process.execPath, ['--test', 'test/complaint-lifecycle.test.js'], {
+        const child = spawn(process.execPath, ['--test', 'test/complaint-lifecycle.test.js', 'test/complaint-submission.test.js', 'test/department-work.test.js'], {
             cwd: path.resolve(__dirname, '..'), stdio: 'inherit',
             env: { ...process.env, TEST_MONGO_PORT: String(mongo.instanceInfo.port) },
         });

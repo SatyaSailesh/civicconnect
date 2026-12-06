@@ -20,7 +20,7 @@ const Icons = {
     chevronRight: p => <svg {...p} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>,
 };
 
-export default function DashboardLayout({ children, search: searchValue, onSearchChange }) {
+export default function DashboardLayout({ children, search: searchValue, onSearchChange, workspace }) {
     const [sidebarOpen, setSidebarOpen] = useState(true);
     const [mobileOpen, setMobileOpen] = useState(false);
     const [search, setSearch] = useState('');
@@ -28,11 +28,13 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
     const navigate = useNavigate();
     const location = useLocation();
 
+    const isStaff = user?.role === 'department_staff';
     const isAdmin = user?.role === 'admin';
 
     // ── Nav items — fixed: lowercase role check ──
     const navItems = [
-        { name: 'Dashboard', icon: Icons.dashboard, path: isAdmin ? '/admin' : '/citizen' },
+        { name: isStaff ? 'My Assignments' : 'Dashboard', icon: Icons.dashboard, path: isStaff ? '/assignments' : isAdmin ? '/admin' : '/citizen' },
+        ...(isAdmin ? [{ name: 'Department Operations', icon: Icons.complaints, path: '/department-work' }] : []),
         { name: 'My Profile', icon: Icons.profile, path: '/profile', citizenOnly: true },
         { name: 'Public Feed', icon: Icons.feed, path: '/feed' },
         ...(isAdmin ? [
@@ -50,7 +52,7 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
         else setSearch(value);
     };
 
-    const isActive = (path) => location.pathname + location.search === path;
+    const isActive = (path) => (workspace && location.pathname === path) || location.pathname + location.search === path;
 
     const renderNavItem = ({ item, collapsed }) => (
         <Link to={item.path} onClick={() => setMobileOpen(false)}
@@ -92,7 +94,7 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
                     <div>
                         <p className="text-sm font-extrabold text-white tracking-tight">CivicConnect</p>
                         <p className="text-[10px] text-white/25" style={{ fontFamily: "'DM Sans',sans-serif" }}>
-                            {isAdmin ? 'Authority Portal' : 'Citizen Portal'}
+                            {isAdmin ? 'Authority Portal' : isStaff ? 'Department Portal' : 'Citizen Portal'}
                         </p>
                     </div>
                 )}
@@ -114,7 +116,7 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
                     <div className="flex items-center gap-2 mt-2.5">
                         <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full capitalize"
                             style={{ background: isAdmin ? 'rgba(139,92,246,0.15)' : 'rgba(59,130,246,0.15)', color: isAdmin ? '#8b5cf6' : '#3b82f6' }}>
-                            {isAdmin ? '🏛️ Admin' : '🧑‍💼 Citizen'}
+                            {isAdmin ? '🏛️ Admin' : isStaff ? 'Department Staff' : '🧑‍💼 Citizen'}
                         </span>
                         {user?.aadhaarVerified && (
                             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
@@ -153,7 +155,7 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
       `}</style>
 
             {/* ── Background glows ── */}
-            <div className="fixed inset-0 pointer-events-none overflow-hidden">
+            <div className="fixed inset-0 pointer-events-none overflow-hidden" style={{ opacity: workspace ? 0.12 : undefined }}>
                 <div className="absolute top-0 left-0 w-72 h-72 rounded-full opacity-8"
                     style={{ background: 'radial-gradient(circle,#10b981,transparent 70%)', filter: 'blur(60px)', transform: 'translate(-30%,-30%)' }} />
                 <div className="absolute bottom-0 right-0 w-72 h-72 rounded-full opacity-6"
@@ -163,7 +165,7 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
             {/* ── Mobile top bar ── */}
             <div className="lg:hidden fixed top-0 left-0 right-0 z-40 flex items-center justify-between px-4 py-3"
                 style={{ background: 'rgba(3,7,15,0.95)', backdropFilter: 'blur(20px)', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-                <button onClick={() => setMobileOpen(true)}
+                <button aria-label="Open navigation" onClick={() => setMobileOpen(true)}
                     className="w-9 h-9 rounded-xl flex items-center justify-center"
                     style={{ background: 'rgba(255,255,255,0.06)' }}>
                     <Icons.menu className="w-5 h-5 text-white" />
@@ -190,7 +192,7 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
                             className="w-72 h-full p-6 overflow-y-auto"
                             style={{ background: 'rgba(10,16,30,0.98)', borderRight: '1px solid rgba(255,255,255,0.08)' }}
                             onClick={e => e.stopPropagation()}>
-                            <button onClick={() => setMobileOpen(false)}
+                            <button aria-label="Close navigation" onClick={() => setMobileOpen(false)}
                                 className="absolute top-4 right-4 w-8 h-8 rounded-xl flex items-center justify-center text-white/40"
                                 style={{ background: 'rgba(255,255,255,0.06)' }}>
                                 <Icons.x className="w-4 h-4" />
@@ -209,7 +211,7 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
                 {renderSidebarContent({ collapsed: !sidebarOpen })}
 
                 {/* Toggle button — sits on the right edge of the sidebar, always visible */}
-                <Motion.button onClick={() => setSidebarOpen(!sidebarOpen)}
+                <Motion.button aria-label={sidebarOpen ? 'Collapse navigation' : 'Expand navigation'} onClick={() => setSidebarOpen(!sidebarOpen)}
                     className="absolute right-0 top-24 w-7 h-7 rounded-full flex items-center justify-center z-50"
                     style={{
                         background: '#0d1825',
@@ -230,7 +232,7 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
                 className="min-h-screen pt-16 lg:pt-0 lg:ml-[var(--sidebar-width)]">
 
                 {/* Top bar */}
-                <header className="sticky top-16 lg:top-0 z-20 flex items-center justify-between gap-3 px-4 lg:px-8 py-4"
+                {!workspace && <header className="sticky top-16 lg:top-0 z-20 flex items-center justify-between gap-3 px-4 lg:px-8 py-4"
                     style={{ background: 'rgba(3,7,15,0.9)', backdropFilter: 'blur(20px)', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
                     {/* Search */}
                     <div className="relative max-w-sm w-full">
@@ -258,7 +260,7 @@ export default function DashboardLayout({ children, search: searchValue, onSearc
                             {(user?.name || 'U')[0].toUpperCase()}
                         </div>
                     </div>
-                </header>
+                </header>}
 
                 <main className="p-4 lg:p-8">{children}</main>
             </div>

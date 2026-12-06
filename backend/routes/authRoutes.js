@@ -18,7 +18,9 @@ const createAuthLimiter = (limit, windowMs = 15 * 60 * 1000) => rateLimit({
   message: { message: 'Too many attempts. Please wait before trying again.' },
 });
 const registrationLimiter = createAuthLimiter(8, 60 * 60 * 1000);
-const loginLimiter = createAuthLimiter(10);
+const isolatedDemo = process.env.CIVICCONNECT_ISOLATED_DEMO === '1'
+  && /^mongodb:\/\/127\.0\.0\.1:\d+\/civicconnect_demo(?:\?|$)/.test(process.env.MONGO_URI || '');
+const loginLimiter = createAuthLimiter(isolatedDemo ? 80 : 10);
 const verificationLimiter = createAuthLimiter(5, 60 * 60 * 1000);
 const passwordChangeLimiter = createAuthLimiter(5);
 
@@ -158,6 +160,9 @@ router.post("/login", loginLimiter, async (req, res) => {
     }
 
     // ── Citizen claiming admin role — block immediately ──────────────────────
+    if (user.role === "department_staff" && (!user.isApproved || user.active !== true))
+      return res.status(403).json({ message: "Department Staff access is inactive." });
+
     if (claimedRole === "admin" && user.role !== "admin") {
       return res.status(403).json({ message: "You are not registered as a government official." });
     }

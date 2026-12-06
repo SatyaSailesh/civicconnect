@@ -1,3 +1,4 @@
+import { dashboardPath } from '../context/dashboardPath';
 import React, { useState, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/auth';
@@ -110,10 +111,14 @@ const LoginPage = () => {
             });
             setSuccess(true);
             setTimeout(() => {
-                navigate(loggedInUser?.role === 'admin' ? '/admin' : '/citizen', { replace: true });
+                navigate(dashboardPath(loggedInUser), { replace: true });
             }, 800);
         } catch (err) {
-            setError(err.response?.data?.message || 'Invalid credentials. Please try again.');
+            if (!err.response || err.response.status >= 500) {
+                setError('The CivicConnect API is unavailable. Check your connection and try again.');
+            } else {
+                setError(err.response.data?.message || 'Sign-in failed. Please try again.');
+            }
         } finally {
             setLoading(false);
         }
@@ -352,7 +357,7 @@ const LoginPage = () => {
                                         </label>
                                         <div className="grid grid-cols-2 gap-2">
                                             {[
-                                                { value: 'citizen', label: 'Citizen', icon: '🧑‍💼' },
+                                                { value: 'citizen', label: 'Citizen / Department Staff', icon: '🧑‍💼' },
                                                 { value: 'admin', label: 'Govt Official', icon: '🏛️' },
                                             ].map(r => (
                                                 <button key={r.value} type="button"

@@ -5,7 +5,17 @@ function createCloudinaryStorage(cloudinary) {
         transformation: [{ width: 1200, height: 900, crop: 'limit', quality: 'auto' }],
     };
 
-    return {
+    const storage = {
+        uploadBuffer(buffer, mimetype) {
+            const { Readable } = require('node:stream');
+            return new Promise((resolve, reject) => storage._handleFile({}, {
+                stream: Readable.from([buffer]), mimetype,
+            }, (error, file) => error ? reject(error) : resolve(file)));
+        },
+        async removeUploaded(files) {
+            await Promise.allSettled(files.map(file => file.filename
+                ? cloudinary.uploader.destroy(file.filename, { resource_type: 'image' }) : Promise.resolve()));
+        },
         _handleFile(_req, file, callback) {
             let completed = false;
             const finish = (error, info) => {
@@ -27,6 +37,7 @@ function createCloudinaryStorage(cloudinary) {
             cloudinary.uploader.destroy(file.filename, { resource_type: 'image' }).then(() => callback(null), callback);
         },
     };
+    return storage;
 }
 
 module.exports = { createCloudinaryStorage };

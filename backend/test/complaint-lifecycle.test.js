@@ -51,16 +51,28 @@ test("citizen files a complaint and an approved official resolves it", { timeout
     const database = `civicconnect_test_${randomUUID().replaceAll("-", "")}`;
     const env = {
         ...process.env,
+        NODE_ENV: "production",
+        FRONTEND_URL: "https://civicconnect-test.vercel.app/",
+        CIVICCONNECT_ISOLATED_DEMO: "0",
         MONGO_URI: `mongodb://127.0.0.1:${mongoPort}/${database}`,
         PORT: "0",
         JWT_SECRET: randomUUID(),
         ADMIN_WHITELIST: officialEmail,
         ADMIN_SECRET_CODE: adminSecretCode,
         AADHAAR_WHITELIST: `${citizenEmail}:${demoCode}`,
+        DEPARTMENT_WORKFLOW_JSON: JSON.stringify([{ id: 'test-works', label: 'Test Works', version: '1', verified: true,
+            routeDepartment: 'Synthetic Public Works', jurisdiction: 'Synthetic Ward', categories: ['Infrastructure'],
+            subtype: 'Streetlight', assetReference: 'TEST-POLE', assetPoint: [74.5, 12.5], ownershipSource: 'https://example.test/asset-register', validUntil: '2099-01-01' }]),
         DEPARTMENT_ROUTING_JSON: JSON.stringify([
             { category: 'Infrastructure', city: 'DemoCity', state: 'TestState', department: 'Synthetic Public Works', jurisdiction: 'Synthetic Ward', verified: true },
             { category: 'Public Service', city: 'DemoCity', state: 'TestState', department: 'Demo Services', jurisdiction: 'Demo Ward', demo: true },
         ]),
+        // Test-only synthetic polygon; never use this fixture as a real Hyderabad boundary.
+        HYDERABAD_PILOT_COVERAGE_JSON: JSON.stringify([{
+            name: 'Synthetic test coverage', city: 'Hyderabad', state: 'Telangana', verified: true,
+            sourceUrl: 'https://example.test/synthetic-boundary',
+            polygon: [[78.3, 17.3], [78.5, 17.3], [78.5, 17.5], [78.3, 17.5], [78.3, 17.3]],
+        }]),
         CLOUDINARY_CLOUD_NAME: "",
         CLOUDINARY_API_KEY: "",
         CLOUDINARY_API_SECRET: "",
@@ -93,15 +105,36 @@ test("citizen files a complaint and an approved official resolves it", { timeout
     }
     assert.ok(port, `API did not start. Start local MongoDB on port ${mongoPort}.\n${output}`);
 
+    const health = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(5000) });
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: "ok" });
+
+    const preflight = origin => fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+        method: "OPTIONS",
+        headers: { Origin: origin, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization" },
+        signal: AbortSignal.timeout(5000),
+    });
+    const allowed = await preflight("https://civicconnect-test.vercel.app");
+    assert.equal(allowed.status, 204);
+    assert.equal(allowed.headers.get("access-control-allow-origin"), "https://civicconnect-test.vercel.app");
+    assert.match(allowed.headers.get("access-control-allow-headers") ?? "", /\bauthorization\b/i);
+    assert.equal((await preflight("http://localhost:5173")).headers.get("access-control-allow-origin"), null);
+    assert.equal((await preflight("https://unrelated.example")).headers.get("access-control-allow-origin"), null);
+
     async function request(route, expectedStatus, { method = "GET", token, body } = {}) {
         const headers = token ? { Authorization: `Bearer ${token}` } : {};
         if (body && !(body instanceof FormData)) {
             headers["Content-Type"] = "application/json";
             body = JSON.stringify(body);
         }
-        const response = await fetch(`http://127.0.0.1:${port}/api${route}`, {
-            method, headers, body, signal: AbortSignal.timeout(5000),
-        });
+        let response;
+        try {
+            response = await fetch(`http://127.0.0.1:${port}/api${route}`, {
+                method, headers, body, signal: AbortSignal.timeout(5000),
+            });
+        } catch (error) {
+            throw new Error(`${method} ${route} failed: ${error.message}`);
+        }
         const data = await response.text();
         assert.equal(response.status, expectedStatus, `${method} ${route}: ${data}`);
         return response.headers.get("content-type")?.includes("application/json") ? JSON.parse(data) : data;
@@ -114,7 +147,8 @@ test("citizen files a complaint and an approved official resolves it", { timeout
     const { token: otherToken } = await post("/auth/register", 201, { ...citizen, email: "other@example.test" });
 
     await post("/auth/register", 403, { ...official, email: "unauthorized@example.test" });
-    assert.equal((await post("/auth/register", 201, official)).pendingApproval, true);
+    const pendingOfficial = await post("/auth/register", 201, official);
+    assert.equal(pendingOfficial.pendingApproval, true);
     await post("/auth/login", 403, official);
     await post("/auth/admin/self-approve", 404, official);
     execFileSync(process.execPath, ["scripts/approve-admin.js", officialEmail], { cwd: backendDir, env, timeout: 10000 });
@@ -151,18 +185,72 @@ test("citizen files a complaint and an approved official resolves it", { timeout
 
     const complaint = {
         title: "Streetlight out", description: "The streetlight at the junction is out.",
-        category: "Infrastructure", location: "Demo junction",
+        category: "Infrastructure", infrastructureSubtype: "Streetlight", location: "Demo junction",
+        city: "DemoCity", state: "TestState", locationNeedsReview: "true",
     };
     await post("/complaints", 403, complaint, token);
     await post("/auth/verify-aadhaar", 200, { aadhaarNumber: demoCode }, token);
+    const pilotBase = {
+        category: 'Infrastructure', subtype: 'Streetlight', city: 'Hyderabad', state: 'Telangana',
+        lat: 17.4, lng: 78.4, pinConfirmed: true,
+    };
+    const pilotPreview = await post('/complaints/pilot-preview', 200, pilotBase, token);
+    assert.equal(pilotPreview.pilotRouting.status, 'eligible');
+    const pilotComplaint = await post('/complaints', 201, {
+        ...complaint, city: 'Hyderabad', state: 'Telangana', locationNeedsReview: false,
+        lat: 17.4, lng: 78.4, pinConfirmed: true,
+    }, token);
+    assert.equal(pilotComplaint.pilotRouting.status, 'eligible');
+    assert.equal(pilotComplaint.routingStatus, 'review');
+    assert.ok(pilotComplaint.history.some(event => event.action === 'Hyderabad Pilot Eligible'));
+    await post(`/complaints/${pilotComplaint._id}/escalate`, 409, { reason: 'test' }, officialToken);
+    const uncertainPilot = await post('/complaints', 201, {
+        ...complaint, city: 'Hyderabad', state: 'Telangana', locationNeedsReview: true,
+    }, token);
+    assert.equal(uncertainPilot.pilotRouting.reason, 'confirmed_pin_required');
+    const mismatchPilot = await post('/complaints', 201, {
+        ...complaint, city: 'DemoCity', state: 'TestState', locationNeedsReview: false,
+        lat: 17.4, lng: 78.4, pinConfirmed: true,
+    }, token);
+    assert.equal(mismatchPilot.pilotRouting.reason, 'city_pin_mismatch');
+    const nonHyderabad = await post('/complaints', 201, complaint, token);
+    assert.equal(nonHyderabad.pilotRouting, null);
+    const movedPilot = await request(`/complaints/${pilotComplaint._id}/citizen-edit`, 200, {
+        method: 'PATCH', token, body: { city: 'DemoCity', state: 'TestState', version: pilotComplaint.__v },
+    });
+    assert.equal(movedPilot.pilotRouting, null);
+    assert.equal(movedPilot.lat, null);
+    assert.match(movedPilot.history.at(-1).description, /recommendation was cleared/i);
+    await request(`/complaints/${mismatchPilot._id}/citizen-edit`, 400, {
+        method: 'PATCH', token, body: { lat: 17.41, lng: 78.41, version: mismatchPilot.__v },
+    });
     const verifiedRoute = await post('/complaints', 201, { ...complaint, city: 'DemoCity', state: 'TestState' }, token);
-    assert.equal(verifiedRoute.routingStatus, 'routed');
+    assert.equal(verifiedRoute.routingStatus, 'review');
     assert.equal(verifiedRoute.assignedDepartment, 'Synthetic Public Works');
-    assert.ok(verifiedRoute.history.some(event => event.action === 'Department Routed'));
-    const demoRoute = await post('/complaints', 201, { ...complaint, category: 'Public Service', city: 'DemoCity', state: 'TestState' }, token);
+    assert.ok(verifiedRoute.history.some(event => event.action === 'Routing Review Required'));
+    const noQueue = await post('/complaints', 201, { ...complaint, city: 'DemoCity', state: 'TestState',
+        assetReference: 'TEST-POLE', infrastructureSubtype: 'Streetlight', lat: 12.5, lng: 74.5, pinConfirmed: true, locationNeedsReview: false }, token);
+    assert.match((await request('/department-work/' + noQueue._id, 200, { token: officialToken })).reviewReason, /dispatcher/);
+    await post('/department-work/staff', 201, { name: 'Fixture dispatcher', email: 'receiver@example.test', password: 'Isolated-test-123',
+        staffLabel: 'Case Officer', memberships: [{ department: 'test-works', capabilities: ['dispatch'] }], active: true, isApproved: true }, officialToken);
+    const offered = await post('/complaints', 201, { ...complaint, city: 'DemoCity', state: 'TestState',
+        infrastructureSubtype: 'Streetlight', assetReference: 'TEST-POLE', lat: 12.5, lng: 74.5, pinConfirmed: true, locationNeedsReview: false }, token);
+    assert.equal(offered.workflowSummary.state, 'department_offered');
+    const queued = await request('/department-work/' + offered._id, 200, { token: officialToken });
+    assert.equal(queued.offer.policy.id, 'test-works');
+    assert.ok(!queued.owner && !queued.assignee && !queued.officialReceipt);
+    const demoRoute = await post('/complaints', 201, { ...complaint, category: 'Public Service', serviceName: 'Demo Service', serviceChannel: 'office', locationNeedsReview: 'false' }, token);
     assert.equal(demoRoute.routingStatus, 'review');
     assert.equal(demoRoute.routingSource, 'demo');
+    assert.equal(demoRoute.categoryDetails.serviceName, 'Demo Service');
     assert.ok(demoRoute.history.some(event => event.action === 'Demo Routing Suggestion'));
+    const onlineService = await post('/complaints', 201, {
+        title: 'Synthetic service portal problem', description: 'The service portal rejected a valid submission.',
+        category: 'Public Service', serviceName: 'Water bill portal', serviceChannel: 'online', applicationReference: 'DEMO-123',
+    }, token);
+    assert.equal(onlineService.lat, null);
+    assert.equal(onlineService.lng, null);
+    assert.equal(onlineService.categoryDetails.applicationReference, 'DEMO-123');
     await post("/auth/verify-aadhaar", 400, { aadhaarNumber: "000000000099" }, otherToken);
     await post("/auth/verify-aadhaar", 400, { aadhaarNumber: "000000000099" }, otherToken);
     await post("/auth/verify-aadhaar", 400, { aadhaarNumber: "000000000099" }, otherToken);
@@ -206,12 +294,53 @@ test("citizen files a complaint and an approved official resolves it", { timeout
     await request(`/complaints/${filed._id}`, 400, { method: 'PUT', token: officialToken, body: { status: 'Invalid' } });
     await request(`/complaints/${filed._id}`, 200, { method: 'PUT', token: officialToken, body: { status: 'In Progress' } });
 
-    const shared = await post("/complaints", 201, { ...complaint, city: 'Hyderabad', state: 'Telangana', isPublic: true, lat: 0, lng: 0 }, token);
+    const shared = await post("/complaints", 201, { ...complaint, city: 'Hyderabad', state: 'Telangana', isPublic: true, lat: 0, lng: 0, pinConfirmed: 'true', locationNeedsReview: 'false' }, token);
     assert.equal(shared.lat, 0);
     const pinned = (await request('/complaints/my', 200, { token })).find(item => item._id === shared._id);
     assert.equal(pinned.lat, 0);
     assert.equal(pinned.lng, 0);
     assert.equal(shared.lng, 0);
+
+    const phoneScam = await post('/complaints', 201, {
+        title: 'Synthetic phone scam', description: 'A caller demanded payment for a fake service.',
+        category: 'Scam', scamChannel: 'phone', approximateDate: '2025-03-10', isPublic: true,
+    }, token);
+    assert.equal(phoneScam.isPublic, false, 'the server forces Scam reports to remain private');
+    assert.equal(phoneScam.categoryDetails.channel, 'phone');
+    if (pendingOfficial.token) await request(`/complaints/${phoneScam._id}`, 403, { token: pendingOfficial.token });
+    await request(`/complaints/${phoneScam._id}/visibility`, 400, { method: 'PATCH', token, body: { isPublic: true } });
+    const editedScam = await request(`/complaints/${phoneScam._id}/citizen-edit`, 200, { method: 'PATCH', token, body: { title: 'Corrected synthetic phone scam', category: 'Scam', isPublic: true, version: phoneScam.__v } });
+    assert.equal(editedScam.isPublic, false, 'editing a sensitive report cannot make it public');
+    const corruption = await post('/complaints', 201, {
+        title: 'Synthetic corruption concern', description: 'A staff member requested an unofficial payment.',
+        category: 'Corruption', departmentOrService: 'Demo office', isPublic: true,
+    }, token);
+    assert.equal(corruption.isPublic, false);
+    assert.equal(corruption.categoryDetails.departmentOrService, 'Demo office');
+    await request('/complaints/duplicates?category=Scam&lat=0&lng=0', 400, { token });
+    await request(`/complaints/track/${phoneScam.complaintId}`, 403, { token: otherToken });
+    await request(`/complaints/${corruption._id}`, 403, { token: otherToken });
+    assert.ok(!(await request('/complaints/visible', 200, { token: otherToken })).some(item => [phoneScam._id, corruption._id].includes(item._id)));
+
+    const legacyConnection = await mongoose.createConnection(env.MONGO_URI).asPromise();
+    try {
+        await legacyConnection.collection('complaints').updateOne({ _id: new mongoose.Types.ObjectId(phoneScam._id) }, { $set: {
+            isPublic: true, city: 'Restricted Legacy City', state: 'Restricted Legacy State', images: ['legacy-sensitive-evidence-reference'],
+        } });
+    } finally { await legacyConnection.close(); }
+    assert.ok(!(await request('/complaints', 200)).some(item => item._id === phoneScam._id), 'legacy isPublic Scam records stay out of the public feed');
+    assert.ok(!(await request('/complaints/areas', 200)).some(area => area.city === 'Restricted Legacy City'), 'legacy Scam records do not affect public area counts');
+    const legacyOwnerView = await request(`/complaints/track/${phoneScam.complaintId}`, 200, { token });
+    assert.deepEqual(legacyOwnerView.images, [], 'unsecured legacy evidence URLs are not returned by the API');
+    assert.equal(legacyOwnerView.evidenceNeedsRemediation, true);
+    const legacyAdminView = (await request('/complaints/admin', 200, { token: officialToken })).find(item => item._id === phoneScam._id);
+    assert.deepEqual(legacyAdminView.images, [], 'admin APIs also avoid returning legacy public file URLs');
+    assert.equal(legacyAdminView.evidenceNeedsRemediation, true);
+
+    const sensitiveUpload = new FormData();
+    for (const [key, value] of Object.entries({ title: 'Synthetic scam upload', description: 'Sensitive file should not be accepted.', category: 'Scam', scamChannel: 'phone', isPublic: 'true' })) sensitiveUpload.append(key, value);
+    sensitiveUpload.append('images', new Blob(['synthetic evidence'], { type: 'image/png' }), 'evidence.png');
+    assert.match((await post('/complaints', 400, sensitiveUpload, token)).message, /attachments are disabled/i);
     await post(`/complaints/${shared._id}/toggle-chat`, 200, {}, officialToken);
     await post(`/complaints/${shared._id}/message`, 200, { text: "Private follow-up" }, token);
     const [publicComplaint] = await request("/complaints", 200);
@@ -276,7 +405,7 @@ test("citizen files a complaint and an approved official resolves it", { timeout
     await post(`/complaints/${withdrawable._id}/request-reopen`, 409, {}, token);
     await request(`/complaints/${withdrawable._id}/visibility`, 409, { method: 'PATCH', token, body: { isPublic: false } });
 
-    await post(`/complaints/${filed._id}/escalate`, 200, { reason: "Needs maintenance crew" }, officialToken);
+    await post(`/complaints/${filed._id}/escalate`, 409, { reason: "Needs maintenance crew" }, officialToken);
     const visibilityRoute = `/complaints/${shared._id}/visibility`;
     for (const forbiddenToken of [otherToken, officialToken]) {
         await request(visibilityRoute, 403, { method: 'PATCH', token: forbiddenToken, body: { isPublic: false } });

@@ -13,7 +13,7 @@ test('officials can filter withdrawn complaints without changing case history', 
     const filed = await request.post('http://localhost:5001/api/complaints', {
         headers: { Authorization: `Bearer ${citizenToken}` }, data: {
             title: 'Synthetic withdrawn workflow case', description: 'Local browser regression fixture.',
-            category: 'Infrastructure', location: 'Demo Junction',
+            category: 'Infrastructure', infrastructureSubtype: 'Other', location: 'Demo Junction', locationNeedsReview: true,
         },
     });
     expect(filed.status()).toBe(201);

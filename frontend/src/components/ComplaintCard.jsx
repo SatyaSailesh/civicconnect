@@ -355,7 +355,12 @@ export default function ComplaintCard({ complaint: initialComplaint, onUpdate })
 
     if (!complaint) return null;
 
-    const status = STATUS[complaint.status] || STATUS['Pending'];
+    const currentStatus = STATUS[complaint.status] || STATUS['Pending'];
+    const restrictedOutcome = complaint.workflowSummary && complaint.status === 'Resolved' && ['Scam', 'Corruption'].includes(complaint.category);
+    const status = restrictedOutcome ? { ...currentStatus, label: 'Internal follow-up complete' } : currentStatus;
+    const displayStatus = ['Scam', 'Corruption'].includes(complaint.category) && complaint.status === 'Pending'
+        ? complaint.restrictedReviewAt ? 'Under restricted review' : 'Submitted to CivicConnect'
+        : complaint.status || 'Pending';
     const catIcon = CATEGORY_ICONS[complaint.category] || '📋';
     const isEscalated = complaint.escalationLevel > 1;
     const hasImages = complaint.images?.length > 0;
@@ -434,7 +439,7 @@ export default function ComplaintCard({ complaint: initialComplaint, onUpdate })
                                 )}
                                 <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full"
                                     style={{ background: status.bg, color: status.color, border: `1px solid ${status.border}` }}>
-                                    {status.icon} {status.label}
+                                    {status.icon} {displayStatus}
                                 </span>
                             </div>
                         </div>
@@ -533,7 +538,7 @@ export default function ComplaintCard({ complaint: initialComplaint, onUpdate })
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-5">
                                 {[
                                     { label: 'Category', value: complaint.category || 'General', icon: catIcon },
-                                    { label: 'Status', value: complaint.status || 'Pending', icon: status.icon },
+                                    { label: 'Status', value: displayStatus, icon: status.icon },
                                     { label: 'Filed on', value: new Date(complaint.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }), icon: '📅' },
                                     { label: 'Location', value: hasLocation ? `${complaint.city || complaint.location}${complaint.district ? `, ${complaint.district}` : ''}` : 'Not specified', icon: '📍' },
                                     { label: 'Complaint ID', value: complaint.complaintId || `#${complaint._id?.slice(-6).toUpperCase()}`, icon: '🔖' },
@@ -550,6 +555,17 @@ export default function ComplaintCard({ complaint: initialComplaint, onUpdate })
                                     </div>
                                 ))}
                             </div>
+                            {(complaint.locationNote || complaint.locationNeedsReview || complaint.categoryDetails?.serviceName || complaint.categoryDetails?.subtype || complaint.categoryDetails?.channel || complaint.categoryDetails?.departmentOrService || complaint.categoryDetails?.approximateDate) && <div className="mb-5 rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-white/60 space-y-1.5">
+                                {complaint.locationNote && <p><span className="text-white/35">Landmark directions:</span> {complaint.locationNote}</p>}
+                                {complaint.locationNeedsReview && <p className="text-amber-200">Written location sent for review; no confirmed map pin was submitted.</p>}
+                                {complaint.categoryDetails?.subtype && <p><span className="text-white/35">Issue subtype:</span> {complaint.categoryDetails.subtype}</p>}
+                                {complaint.categoryDetails?.serviceName && <p><span className="text-white/35">Public service:</span> {complaint.categoryDetails.serviceName} ({complaint.categoryDetails.channel})</p>}
+                                {complaint.categoryDetails?.applicationReference && <p><span className="text-white/35">Application reference:</span> {complaint.categoryDetails.applicationReference}</p>}
+                                {complaint.categoryDetails?.channel && complaint.category === 'Scam' && <p><span className="text-white/35">Scam channel:</span> {complaint.categoryDetails.channel}</p>}
+                                {complaint.categoryDetails?.departmentOrService && <p><span className="text-white/35">Department or service:</span> {complaint.categoryDetails.departmentOrService}</p>}
+                                {complaint.categoryDetails?.approximateDate && <p><span className="text-white/35">Approximate date:</span> {complaint.categoryDetails.approximateDate}</p>}
+                                {complaint.evidenceNeedsRemediation && <p className="text-amber-200">Legacy evidence links are hidden pending private storage remediation.</p>}
+                            </div>}
 
                             {/* Admin feedback */}
                             {complaint.adminFeedback && (

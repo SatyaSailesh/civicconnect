@@ -102,28 +102,7 @@ async function notifyStatusUpdate({ citizenEmail, citizenName, complaintTitle, n
     });
 }
 
-// ── Escalation notification ────────────────────────────────────────────────────
-async function notifyEscalation({ citizenEmail, citizenName, complaintTitle, escalationLevel }) {
-    const levels = ['', 'Local Office', 'Municipal Officer', 'Legislative Assembly', 'Chief Minister'];
-    await sendEmail({
-        to: citizenEmail,
-        subject: `🔺 Complaint escalated to ${levels[escalationLevel]} — "${complaintTitle}"`,
-        heading: 'Complaint Escalated',
-        color: '#ef4444',
-        body: `
-      <p>Hi <strong style="color:white">${escapeHtml(citizenName)}</strong>,</p>
-      <p>Your complaint <strong style="color:white">"${escapeHtml(complaintTitle)}"</strong> has been escalated because it did not receive a response within 3 days.</p>
-      <div style="background:rgba(239,68,68,0.08);border-radius:12px;padding:16px;margin:16px 0;border-left:3px solid #ef4444">
-        <p style="margin:0;font-size:13px">Now with: <strong style="color:#ef4444">Level ${escalationLevel} — ${levels[escalationLevel]}</strong></p>
-      </div>
-      <p>Higher authorities will now review your complaint. We appreciate your patience.</p>
-    `,
-        ctaText: 'Track Complaint',
-        ctaUrl: `${process.env.FRONTEND_URL}/citizen`,
-    });
-}
-
-// ── Welcome email ──────────────────────────────────────────────────────────────
+// ── Welcome email ────────────────────────────────────────────────────
 async function sendWelcomeEmail({ email, name, aadhaarVerified }) {
     await sendEmail({
         to: email,
@@ -144,4 +123,4 @@ async function sendWelcomeEmail({ email, name, aadhaarVerified }) {
     });
 }
 
-module.exports = { notifyStatusUpdate, notifyEscalation, sendWelcomeEmail };
+module.exports = { notifyStatusUpdate, sendWelcomeEmail };

@@ -1,9 +1,10 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
-import { ProtectedRoute, AdminRoute, GuestRoute } from './components/ProtectedRoute';
+import { ProtectedRoute, AdminRoute, GuestRoute, StaffRoute, CitizenRoute } from './components/ProtectedRoute';
 
 const LandingPage = lazy(() => import('./pages/LandingPage'));
+const DepartmentWorkspace = lazy(() => import('./pages/DepartmentWorkspace'));
 const LoginPage = lazy(() => import('./pages/LoginPage'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage'));
 const CitizenDashboard = lazy(() => import('./pages/CitizenDashboard'));
@@ -28,10 +29,13 @@ export default function App() {
           <Route path="/register" element={<GuestRoute><RegisterPage /></GuestRoute>} />
 
           {/* Protected — any logged-in user */}
-          <Route path="/citizen" element={<ProtectedRoute><CitizenDashboard /></ProtectedRoute>} />
+          <Route path="/citizen" element={<CitizenRoute><CitizenDashboard /></CitizenRoute>} />
           <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
           <Route path="/feed" element={<PublicFeedPage />} />
           <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+
+          <Route path="/assignments" element={<StaffRoute><DepartmentWorkspace /></StaffRoute>} />
+          <Route path="/department-work" element={<AdminRoute><DepartmentWorkspace /></AdminRoute>} />
 
           {/* Admin only */}
           <Route path="/admin" element={<AdminRoute><AdminDashboard /></AdminRoute>} />

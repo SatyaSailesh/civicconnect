@@ -1,3 +1,4 @@
+import { dashboardPath } from '../context/dashboardPath';
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../context/auth';
 
@@ -22,7 +23,7 @@ export function AdminRoute({ children }) {
         </div>
     );
     if (!user) return <Navigate to="/login" replace />;
-    if (user.role !== 'admin') return <Navigate to="/citizen" replace />;
+    if (user.role !== 'admin') return <Navigate to={dashboardPath(user)} replace />;
     return children;
 }
 
@@ -34,6 +35,15 @@ export function GuestRoute({ children }) {
             <div className="w-8 h-8 border-2 border-white/10 border-t-emerald-400 rounded-full animate-spin" />
         </div>
     );
-    if (user) return <Navigate to={user.role === 'admin' ? '/admin' : '/citizen'} replace />;
+    if (user) return <Navigate to={dashboardPath(user)} replace />;
     return children;
+}
+export function StaffRoute({ children }) {
+    const { user } = useAuth();
+    return <ProtectedRoute>{user?.role === 'department_staff' ? children : <Navigate to={dashboardPath(user)} replace />}</ProtectedRoute>;
+}
+
+export function CitizenRoute({ children }) {
+    const { user } = useAuth();
+    return <ProtectedRoute>{user?.role === 'department_staff' ? <Navigate to="/assignments" replace /> : children}</ProtectedRoute>;
 }
