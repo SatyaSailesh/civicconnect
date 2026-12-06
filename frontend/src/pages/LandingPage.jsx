@@ -13,10 +13,10 @@ const NAV_LINKS = [
 ];
 
 const STATS = [
-    { label: 'Active Citizens', value: 10847, display: '10K+', suffix: '+', icon: '👥', color: '#10b981' },
-    { label: 'Govt Officials', value: 512, display: '500+', suffix: '+', icon: '🏛️', color: '#3b82f6' },
-    { label: 'Issues Resolved', value: 5293, display: '5K+', suffix: '+', icon: '✅', color: '#8b5cf6' },
-    { label: 'Cities Covered', value: 54, display: '50+', suffix: '+', icon: '🌏', color: '#f59e0b' },
+    { label: 'Sample Citizens', value: 10847, display: '10K+', suffix: '+', icon: '👥', color: '#10b981' },
+    { label: 'Sample Officials', value: 512, display: '500+', suffix: '+', icon: '🏛️', color: '#3b82f6' },
+    { label: 'Sample Resolutions', value: 5293, display: '5K+', suffix: '+', icon: '✅', color: '#8b5cf6' },
+    { label: 'Sample Cities', value: 54, display: '50+', suffix: '+', icon: '🌏', color: '#f59e0b' },
 ];
 
 const FEATURES = [
@@ -29,8 +29,8 @@ const FEATURES = [
     },
     {
         icon: '🛡️',
-        title: 'Aadhaar Verified',
-        description: 'Bank-grade identity verification ensures every complaint is authentic, reducing spam by 99.8%.',
+        title: 'Demo Verification',
+        description: 'Synthetic verification codes demonstrate the complaint-submission gate. No real Aadhaar verification is performed.',
         tag: 'Security',
         color: '#10b981',
     },
@@ -50,8 +50,8 @@ const FEATURES = [
     },
     {
         icon: '⭐',
-        title: 'Leader Rating System',
-        description: 'Transparent, crowd-sourced ratings for every MLA, MP, and official based on real outcomes.',
+        title: 'Resolution Ratings',
+        description: 'Citizens rate the resolution of their own complaints and leave feedback.',
         tag: 'Accountability',
         color: '#ec4899',
     },
@@ -154,19 +154,18 @@ function MagneticButton({ children, className, onClick, href }) {
 
 // ─── Particle Field ───────────────────────────────────────────────────────────
 
-const PARTICLES = Array.from({ length: 60 }, (_, i) => ({
-            id: i,
-            x: Math.random() * 100,
-            y: Math.random() * 100,
-            size: Math.random() * 3 + 1,
-            duration: Math.random() * 20 + 10,
-            delay: Math.random() * 10,
-            opacity: Math.random() * 0.4 + 0.1,
-            xOffset: Math.random() * 20 - 10,
-}));
-
 function ParticleField() {
-    const particles = PARTICLES;
+    const [particles] = useState(() =>
+        Array.from({ length: 60 }, (_, i) => ({
+            id: i,
+            x: (((i + 1) * 30) % 101 / 101) * 100,
+            y: (((i + 1) * 47) % 101 / 101) * 100,
+            size: (((i + 1) * 64) % 101 / 101) * 3 + 1,
+            duration: (((i + 1) * 81) % 101 / 101) * 20 + 10,
+            delay: (((i + 1) * 98) % 101 / 101) * 10,
+            opacity: (((i + 1) * 115) % 101 / 101) * 0.4 + 0.1,
+        }))
+    );
 
     return (
         <div className="absolute inset-0 overflow-hidden pointer-events-none">
@@ -184,7 +183,7 @@ function ParticleField() {
                     }}
                     animate={{
                         y: [0, -40, 0],
-                        x: [0, p.xOffset, 0],
+                        x: [0, (((p.id + 1) * 132) % 101 / 101) * 20 - 10, 0],
                         opacity: [p.opacity, p.opacity * 1.5, p.opacity],
                     }}
                     transition={{
@@ -205,6 +204,7 @@ function IndiaGlobe() {
     const globeRef = useRef();
     const containerRef = useRef();
     const [globeSize, setGlobeSize] = useState(520);
+
 
     // Indian cities as points
     const cities = [
@@ -244,6 +244,7 @@ function IndiaGlobe() {
             ctrl.enableZoom = false;
             ctrl.enablePan = false;
             globeRef.current.pointOfView({ lat: 22, lng: 80, altitude: 2.2 }, 0);
+
         }
     }, []);
 
@@ -366,7 +367,7 @@ export default function LandingPage() {
     };
 
     // Ticker items - removed duplicate
-    const ticker = ['10K+ Citizens', '500+ Officials', '5K+ Resolved', '50+ Cities', '99.8% Spam-Free', 'Aadhaar Verified', 'Real-time Escalation'];
+    const ticker = ['Portfolio Demo', 'Citizen Accounts', 'Approved Officials', 'Private Complaints', 'Synthetic Verification', 'Resolution Ratings', 'Escalation Timeline'];
 
     return (
         <div ref={containerRef} style={{ fontFamily: "'Syne', 'DM Sans', sans-serif" }}
@@ -773,7 +774,7 @@ export default function LandingPage() {
                         <div>
                             <p className="text-xs font-semibold tracking-widest text-purple-400 uppercase mb-3">Leaderboard</p>
                             <h2 className="text-4xl lg:text-5xl font-extrabold">
-                                Top Performing <span className="text-gradient">Leaders</span>
+                                Illustrative <span className="text-gradient">Leaderboard</span>
                             </h2>
                         </div>
                         <p className="text-white/40 max-w-sm text-sm leading-relaxed" style={{ fontFamily: "'DM Sans', sans-serif" }}>
@@ -901,10 +902,10 @@ export default function LandingPage() {
 
                             <div className="grid grid-cols-2 gap-4">
                                 {[
-                                    { label: 'Average resolution time', value: '3.2', unit: 'days', icon: '⚡' },
-                                    { label: 'Citizen satisfaction', value: '94', unit: '%', icon: '😊' },
-                                    { label: 'Spam reduction', value: '99.8', unit: '%', icon: '🛡️' },
-                                    { label: 'Officials onboarded', value: '500', unit: '+', icon: '🏛️' },
+                                    { label: 'Complaint categories', value: '4', unit: '', icon: '⚡' },
+                                    { label: 'Resolution rating scale', value: '5', unit: 'stars', icon: '😊' },
+                                    { label: 'Account roles', value: '2', unit: '', icon: '🛡️' },
+                                    { label: 'Complaint statuses', value: '4', unit: '', icon: '🏛️' },
                                 ].map((item, i) => (
                                     <Motion.div key={item.label} initial={{ opacity: 0, y: 16 }} whileInView={{ opacity: 1, y: 0 }}
                                         viewport={{ once: true }} transition={{ delay: i * 0.1 }}
