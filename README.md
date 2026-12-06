@@ -1,6 +1,6 @@
 ﻿# CivicConnect
 
-A React, Express and MongoDB civic grievance app. Citizens submit private complaints with copyable tracking IDs; approved officials communicate, record progress, escalate and resolve issues. Citizens review the activity timeline and rate resolutions. Public sharing is opt-in.
+A React, Express and MongoDB civic grievance app. Citizens submit private complaints with copyable tracking IDs; approved officials communicate, record progress, review overdue department work and resolve issues. Citizens review the activity timeline and rate resolutions. Public sharing is opt-in.
 
 This portfolio demo is not a government service. Verification compares **synthetic demo codes** with an allowlist; it does not verify real Aadhaar identities. Do not enter real identity numbers.
 
@@ -50,7 +50,7 @@ In terminal two:
 npm run demo --prefix frontend
 ```
 
-Open **http://localhost:5174**. API health: **http://localhost:5001/health**. This uses a fresh temporary local MongoDB with synthetic fixtures, overrides application credentials and disables uploads/email. It does not use your configured database. Stop with Ctrl+C; restarting resets the temporary demo. Keep ports 5001 and 5174 free. An existing `frontend/.env.local` can override the demo API URL: remove that override or set it to `http://localhost:5001/api` for this mode.
+Open **http://localhost:5174**. API health is at **http://127.0.0.1:5001/health**. The frontend sends requests to its own `/api` path and Vite forwards them to the demo API on port 5001. These commands need no local environment files. Demo mode uses a fresh temporary MongoDB with synthetic fixtures and disables uploads and email by default. Stop both commands with Ctrl+C. Restarting the API resets the demo. Keep ports 5001 and 5174 free.
 
 | Account | Role / state | Demo verification code |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ Initial password for all fixtures: **`Demo-password-2026!`**. Select **Govt Offi
 1. Start local MongoDB, for example `docker run --name civicconnect-mongo -p 127.0.0.1:27017:27017 -d mongo:7`. Restart an existing container with `docker start civicconnect-mongo`.
 2. Copy root `.env.example` to `backend/.env`. Set `MONGO_URI=mongodb://127.0.0.1:27017/civicconnect_demo`. Generate `JWT_SECRET` with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
 3. Set `ADMIN_WHITELIST=official@example.test,pending@example.test`, choose `ADMIN_SECRET_CODE`, and set `AADHAAR_WHITELIST=citizen@example.test:000000000001,other@example.test:000000000002`. Restart the API after environment changes.
-4. Optionally copy `frontend/.env.example` to `frontend/.env.local`; the standard API defaults to `http://localhost:5000/api`.
+4. The development frontend uses the Vite proxy at `/api` to reach the API on port 5000. An existing `VITE_API_URL` override takes precedence. Use `/api` for the default local setup.
 5. Start `npm run dev --prefix backend` and `npm run dev --prefix frontend` in separate terminals. Open **http://localhost:5173**.
 6. Register an official through the UI using its allowlisted email and authority code. It starts **pending**. From `backend`, run `npm run approve-admin -- official@example.test`. This trusted local command requires database access. Pending officials cannot sign in or approve themselves. Approved officials can approve subsequent accounts in the dashboard.
 7. Register a citizen, sign in and complete synthetic verification before filing a complaint.
@@ -77,14 +77,14 @@ Optional fixtures: run `npm run seed:demo` from `backend`. This refuses remote U
 
 - JWT verification is followed by a database lookup on every protected request. Current role and approval come from the account, so revoking approval also blocks previously issued tokens.
 - Only verified citizens can file complaints. New records default to private in both route and schema; public sharing requires an explicit choice.
-- `/complaints/my` returns the caller's records. Full detail, chat, deletion and ratings check ownership; approved officials can read, open chat, change status and escalate. Only owners can rate resolved complaints, using integer ratings from 1 to 5.
+- `/complaints/my` returns the caller's records. Full detail, chat, deletion and ratings check ownership; approved officials can read, open chat, change legacy status and review department work. Only owners can rate resolved complaints, using integer ratings from 1 to 5.
 - Public feed and non-owner tracking of shared complaints use an explicit projection excluding private messages, account IDs, email, passwords, verification state, history and escalation letters. Shared names, descriptions, locations, photos and feedback are public, as stated in the form.
 - Private tracking/full detail return `403` for another citizen. Citizen requests to official endpoints return `403`. UI hiding is not the security boundary.
 - The shared authority code is an additional application gate, **not independent multifactor authentication**.
 
 Authentication and verification endpoints have per-IP limits: registration 8/hour, login 10/15 minutes, synthetic verification 5/hour, and password changes 5/15 minutes. Limits use the in-memory express-rate-limit store, so they protect a single API process; multi-instance deployments should use a shared Redis-compatible store. The backend trusts one reverse proxy in production by default (`TRUST_PROXY` can override this); set it to match the actual hosting topology before deployment.
 
-The frontend adds a Content Security Policy for Vercel, Vite development and Vite preview. It permits the current Render API host pattern, OpenStreetMap/Nominatim, Carto tiles, Cloudinary avatars and the existing Google Fonts/globe texture sources. If `VITE_API_URL` or `VITE_MAP_TILE_URL` uses another host, add that exact origin to the CSP before using it. Inline styles remain allowed because the current React UI and Leaflet map rely on style attributes; inline scripts and object plugins are blocked.
+Vercel and Vite preview use the same Content Security Policy from `frontend/vercel.json`. Vite development adds permissions for local tooling. Production builds check the API origin against `connect-src`. If you change the API or tile provider, add the exact required origin to the appropriate CSP directive.
 
 The current bearer JWT remains in `localStorage` for compatibility; this audit does not change session architecture. A migration should move authentication to secure `HttpOnly` cookies and pair state-changing requests with CSRF protection. Since the current Vercel and Render hosts are cross-site, cookie attributes, CORS credentials, CSRF token handling, logout, and token revocation must be designed and tested together before changing the frontend API client. An HttpOnly cookie prevents JavaScript from reading the token but does not prevent an XSS payload from making authenticated requests.
 
@@ -92,7 +92,7 @@ Owners can change sharing from an expanded complaint card. Making a complaint pr
 
 The citizen map searches accessible complaints by tracking ID or title, focuses the selected marker (including markers in clusters), and shows a written address when coordinates are absent. The report form supports a draggable manual pin. Nearby open reports in the same category are suggested before submission; the default `DUPLICATE_RADIUS_METERS=300` can be changed up to 10,000 m.
 
-Department routing requires a category, exact city and state mapping in `DEPARTMENT_ROUTING_JSON`. There is no verified pilot jurisdiction in this repository, so the provided demo config has no mappings and new complaints enter **Admin Review Queue**. Add only mappings confirmed by the relevant authority. Each entry is JSON with `category`, `city`, `state`, `department`, `jurisdiction`, and `verified: true`; use `demo: true` only for clearly labeled non-production suggestions. Admin assignments and reassignments are written to complaint history. Citizens can edit before assignment or official action; afterward they can request a correction or withdraw. Withdrawals preserve the case and timeline, and stale edits return `409` so one party cannot silently overwrite concurrent staff work.
+Nationwide intake sends unmatched complaints to administrator routing review. An internal offer requires an eligible participating queue and a supported match. For location-based automatic offers, configure a versioned department policy backed by verified jurisdiction and asset ownership. Admin routing decisions and transfers are recorded in the complaint history. Citizens can edit before assignment or official action and request corrections or withdraw afterward. Withdrawals preserve the case and timeline, and stale writes return `409`.
 
 Settings also offers **Light map / Dark map**, with the same controls above citizen and official dashboard maps. The preference is saved to the account and restored on sign-in. Dark mode renders the existing basemap tiles with a dark color treatment; it does not change marker/status colors, heatmaps, attribution or the landing-page globe. The map keeps the same tile provider and optional `VITE_MAP_TILE_URL` configuration.
 
@@ -111,7 +111,8 @@ npm run test:isolated --prefix backend
 # Existing CI path: MongoDB on 27017; random test DB deleted afterward
 npm test --prefix backend
 
-npm run build --prefix frontend
+# Build-time example for a Render API. Substitute your service URL.
+VITE_API_URL=https://your-render-service.onrender.com/api npm run build --prefix frontend
 npm run lint --prefix frontend
 npm test --prefix frontend
 npm audit --prefix backend
@@ -123,7 +124,9 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-Installed Chrome on PowerShell: `$env:PLAYWRIGHT_CHANNEL='chrome'; npm.cmd run test:e2e`. Browser tests start isolated database/API/Vite servers, use separate citizen and official sessions, check desktop/mobile widths and write screenshots to ignored `frontend/test-results/`. Set `TEST_MONGO_PORT` for the ordinary backend test if local MongoDB uses another port. The isolated command selects a free port.
+In PowerShell, set `$env:VITE_API_URL='https://your-render-service.onrender.com/api'` before running `npm.cmd run build --prefix frontend`. Build configuration stays separate from demo mode. Run the browser-independent demo startup smoke test with `npm run test:e2e --prefix frontend -- e2e/demo-startup.spec.js`.
+
+Installed Chrome on PowerShell: `$env:PLAYWRIGHT_CHANNEL='chrome'; npm.cmd run test:e2e`. Browser tests start isolated database/API/Vite servers, use separate citizen and official sessions, and check desktop/mobile widths. Some tests write screenshots under `docs/screenshots/`. Use a disposable copy when existing screenshots should be preserved. Set `TEST_MONGO_PORT` for the ordinary backend test if local MongoDB uses another port. The isolated command selects a free port.
 
 When Cloudinary credentials are present in `backend/.env`, set `$env:CIVICCONNECT_TEST_UPLOADS='1'` before the browser command to exercise profile photo upload, persistence in a second session, and removal. The isolated test server reads only the three Cloudinary values from that file; email remains disabled.
 
@@ -145,4 +148,13 @@ Resume bullets grounded in the implemented workflow:
 
 ## Scope
 
-Deployment to Render/Vercel is deferred. AI assistance, duplicate detection and roadmap expansions are outside this phase. Educational portfolio project by K. Satya Sai Sailesh.
+The hosted release still needs deployment and verification. AI assistance and roadmap expansions are outside this phase. Educational portfolio project by K. Satya Sai Sailesh.
+
+See [the fresh-intake workflow audit](docs/CORE-WORKFLOW-AUDIT.md) for verified scope, internal policies and the local demonstration.
+
+## Hosted release setup
+
+1. In Render, choose the CivicConnect backend **Web Service** and verify the linked repository, release branch, and deployed commit. Use Node 22, root directory `backend`, build command `npm ci --omit=dev`, start command `node server.js`, and health check path `/health`. For a Blueprint, select `backend/render.yaml`. Use the HTTPS service URL displayed by Render.
+2. In that Render service, set `MONGO_URI`, `JWT_SECRET`, and `FRONTEND_URL`. Set `FRONTEND_URL` to the exact public Vercel HTTPS origin. Keep database and signing credentials in Render. Use an isolated database with synthetic records for the portfolio demo. Render supplies `PORT`.
+3. In Vercel, set root directory `frontend` and use Node 22. The repository config specifies Vite, `npm ci`, `npm run build`, and output directory `dist`. Set the Production `VITE_API_URL` to the Render service HTTPS URL plus `/api`. Use the Vercel environment settings for this value. Keep backend secrets out of Vercel’s public Vite variables.
+4. After approving a release, deploy the intended commit and verify that Render responds with HTTP 200 and `{"status":"ok"}` at `/health`. Check `/api/capabilities`, the deployed Vercel CSP, and an API preflight with the Vercel origin. Sign in with a synthetic account to verify the frontend can complete an authenticated request.
